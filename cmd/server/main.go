@@ -893,6 +893,43 @@ func panelListenPath(listen string) string {
 // renameConfig 是 saveConfig 落盘用的 rename；测试换成返回 EBUSY 的假函数，模拟单文件 bind mount。
 var renameConfig = os.Rename
 
+// writeConfigTmp 建临时文件；测试换成返回 EACCES 的假函数，模拟配置目录不可写。
+var writeConfigTmp = os.WriteFile
+
+// writeConfigInPlace 直接覆盖配置文件。先写 tmp 再 rename 的原子路径有两种部署形态
+// 用不了：单文件 bind mount（rename 报 EBUSY），以及配置目录不可写（容器 uid 与 /app
+// 属主不同时 tmp 根本建不出来，但挂进来的 config.json 本身可写）。tmp 为空表示没建出
+// 临时文件，此时写失败没有可恢复的副本，只能报错。
+func writeConfigInPlace(path string, out []byte, tmp string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		if tmp != "" {
+			_ = os.Remove(tmp)
+		}
+		return fmt.Errorf("replace config (bind mount fallback): %w", err)
+	}
+	_, writeErr := configFileWrite(f, out)
+	if writeErr == nil {
+		writeErr = f.Sync()
+	}
+	closeErr := configFileClose(f)
+	// 写失败时保留 tmp（挂载文件已被 O_TRUNC 破坏，tmp 里是完整新内容，
+	// 可手工恢复）；写成功才清理。
+	if writeErr != nil {
+		if tmp != "" {
+			return fmt.Errorf("replace config (bind mount fallback, 完整新内容保留在 %s): %w", tmp, writeErr)
+		}
+		return fmt.Errorf("replace config (bind mount fallback): %w", writeErr)
+	}
+	if tmp != "" {
+		_ = os.Remove(tmp)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("replace config (bind mount fallback): %w", closeErr)
+	}
+	return nil
+}
+
 // saveConfig 面板保存配置：校验 → 落盘 → 热应用 → 返回需重启的字段列表。
 //
 // 热生效范围（设计取舍）：
@@ -908,6 +945,8 @@ var renameConfig = os.Rename
 // 落盘用"先写 tmp 再 rename"原子替换，且优先保留磁盘上的原始 JSON 结构（只改
 // 面板表单覆盖到的键），避免把用户手写的注释性字段/未知键洗掉——这里直接整体
 // 序列化校验后的配置，未知键在 json.Unmarshal 时已丢失，故先合并原始 map。
+// 单文件 bind mount（rename 报 EBUSY）与配置目录不可写（tmp 建不出来）时退化为
+// 原地覆盖，此时不原子：写一半崩掉会留下残缺文件。
 func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler, pacer *pace.Limiter, logs logStores) ([]string, error) {
 	// 1) 解析原始 JSON 为 map（保留用户手写的未知键），再叠加面板提交的键。
 	oldRaw, err := os.ReadFile(path)
@@ -935,36 +974,27 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		return nil, fmt.Errorf("marshal config: %w", err)
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
-		return nil, fmt.Errorf("write config: %w", err)
-	}
-	if err := renameConfig(tmp, path); err != nil {
-		// A single-file Docker bind mount cannot be renamed over its mount
-		// target (Linux returns EBUSY / "device or resource busy"). Keep the
-		// atomic path for regular files, but update the mounted file in place
-		// for this specific deployment shape.
-		if !errors.Is(err, syscall.EBUSY) {
-			return nil, fmt.Errorf("replace config: %w", err)
+	tmpErr := writeConfigTmp(tmp, out, 0o600)
+	switch {
+	case tmpErr == nil:
+		if err := renameConfig(tmp, path); err != nil {
+			// A single-file Docker bind mount cannot be renamed over its mount
+			// target (Linux returns EBUSY / "device or resource busy").
+			if !errors.Is(err, syscall.EBUSY) {
+				return nil, fmt.Errorf("replace config: %w", err)
+			}
+			if err := writeConfigInPlace(path, out, tmp); err != nil {
+				return nil, err
+			}
 		}
-		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
-		if openErr != nil {
-			_ = os.Remove(tmp)
-			return nil, fmt.Errorf("replace config (bind mount fallback): %w", openErr)
+	case errors.Is(tmpErr, fs.ErrPermission), errors.Is(tmpErr, syscall.EROFS):
+		// 目录不可写 / 只读（容器以非 10001 的 uid 运行，/app 属主仍是 app），
+		// 但单文件挂进来的 config.json 本身可写：退化为原地覆盖。
+		if err := writeConfigInPlace(path, out, ""); err != nil {
+			return nil, fmt.Errorf("%w（临时文件 %s 也没建成：%v）", err, tmp, tmpErr)
 		}
-		_, writeErr := configFileWrite(f, out)
-		if writeErr == nil {
-			writeErr = f.Sync()
-		}
-		closeErr := configFileClose(f)
-		// 写失败时保留 tmp（挂载文件已被 O_TRUNC 破坏，tmp 里是完整新内容，
-		// 可手工恢复）；写成功才清理。
-		if writeErr != nil {
-			return nil, fmt.Errorf("replace config (bind mount fallback, 完整新内容保留在 %s): %w", tmp, writeErr)
-		}
-		_ = os.Remove(tmp)
-		if closeErr != nil {
-			return nil, fmt.Errorf("replace config (bind mount fallback): %w", closeErr)
-		}
+	default:
+		return nil, fmt.Errorf("write config: %w", tmpErr)
 	}
 
 	// 4) 热应用：能立即生效的字段全部应用，并列出仍需重启的字段。

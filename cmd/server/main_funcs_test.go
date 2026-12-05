@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/testutil"
 	"io"
+	"io/fs"
 	"math"
 	"net/http"
 	"os"
@@ -354,6 +355,32 @@ func TestSaveConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("配置目录不可写时原地改写", func(t *testing.T) {
+		path, live, p, up, sch := newRig(t, base)
+		// 容器以非 10001 的 uid 运行时 /app 写不进去，tmp 建不出来，
+		// 但单文件挂进来的 config.json 本身可写。
+		stubTmpWrite(t, func(string, []byte, os.FileMode) error {
+			return &os.PathError{Op: "open", Path: path + ".tmp", Err: fs.ErrPermission}
+		})
+		if _, err := saveConfig([]byte(`{"api_key":"ro-key"}`), path, live, p, up, sch, nil, logStores{}); err != nil {
+			t.Fatalf("目录不可写时应退化为原地改写: %v", err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil || m["api_key"] != "ro-key" || m["user_note"] != "手写字段" {
+			t.Fatalf("原地改写后的文件不对: %s err=%v", raw, err)
+		}
+		if got := live.Load().APIKey; got != "ro-key" {
+			t.Fatalf("热生效 api_key=%q", got)
+		}
+		if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+			t.Fatalf("不应残留 tmp: %v", err)
+		}
+	})
+
 	t.Run("rename 报其他错误", func(t *testing.T) {
 		path, live, p, up, sch := newRig(t, base)
 		before, _ := os.ReadFile(path)
@@ -497,6 +524,14 @@ func stubRename(t *testing.T, fn func(oldPath, newPath string) error) {
 	old := renameConfig
 	renameConfig = fn
 	t.Cleanup(func() { renameConfig = old })
+}
+
+// stubTmpWrite 把建临时文件那一步换成 fn，测完还原。
+func stubTmpWrite(t *testing.T, fn func(name string, data []byte, perm os.FileMode) error) {
+	t.Helper()
+	old := writeConfigTmp
+	writeConfigTmp = fn
+	t.Cleanup(func() { writeConfigTmp = old })
 }
 
 // catalogRefresh.once 的剩余分支：CN 失败、无 CN 号、global 空/成功、ctx 在 global 前取消。
