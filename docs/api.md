@@ -99,6 +99,10 @@ Base URL 多写了 `/v1`、请求成了 `/v1/v1/...` 时，网关不校验密钥
 
 `/v1/models` 从上游动态拉取，缓存 1 小时（失败时返回空列表并缓存 5 分钟）。每个模型除了 `id`，还带上游给出的积分倍率、`context_length`、`max_output_tokens`、支持的思考档位与默认档位、能否关闭思考、是否支持工具与视觉等字段。
 
+支持图像输入的模型除 `supports_images` 外还带 `"modalities": {"input": ["text", "image"]}`，按通用字段识别能力的客户端（如 Magpie）靠它认出多模态；可选思考档位另以 `supported_reasoning_levels` 字符串数组返回，该数组省略关闭思考档，原有 `reasoning_supported_efforts`、`reasoning_default_effort` 照旧返回。
+
+同名模型可走多个域时，裸名的视觉（`supports_images`、`modalities`）和思考档位（`reasoning_supported_efforts`、`reasoning_default_effort`、`can_disable_thinking`、`supported_reasoning_levels`）只声明各域共有的能力；任一可选域不支持图片时，裸名的 `modalities` 显式标为纯文本 `{"input": ["text"]}` 并省略 `supports_images`。要使用某个域特有的能力，可选对应的带前缀模型。
+
 被[隐藏](#隐藏模型)的模型不列。只在池里企业号自己的目录里出现的模型也会以 `cn:` 前缀列出，并带 `"enterprise_only": true`；请求只派给目录里有它的企业号，见[企业版模型](tasks.md#禁用暂停与企业版账号)。
 
 | 写法 | 去向 |

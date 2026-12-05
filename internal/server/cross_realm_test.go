@@ -552,3 +552,91 @@ func TestModelsCrossRealmBareEntries(t *testing.T) {
 		}
 	}
 }
+
+// TestBareModelEntriesCapabilityMerge 裸名条目只声明两域共有的视觉与思考档位：
+// 一域有视觉、另一域没有 → 降级为纯文本；档位取交集，默认档落到交集内；
+// 两域一致的能力照旧保留（不能被误删）。
+func TestBareModelEntriesCapabilityMerge(t *testing.T) {
+	vision := map[string][]string{"input": {"text", "image"}}
+	textOnly := map[string][]string{"input": {"text"}}
+	prefixed := []map[string]any{
+		{
+			"id": "cn:m", "supports_images": true, "modalities": vision,
+			"can_disable_thinking":        true,
+			"reasoning_supported_efforts": []string{"low", "high", "max"},
+			"reasoning_default_effort":    "high",
+			"supported_reasoning_levels":  []string{"low", "high", "max"},
+		},
+		{
+			"id": "global:m", "supports_images": false, "modalities": textOnly,
+			"reasoning_supported_efforts": []string{"high", "xhigh"},
+			"reasoning_default_effort":    "xhigh",
+			"supported_reasoning_levels":  []string{"high"},
+		},
+	}
+	got := bareModelEntries(prefixed)
+	if len(got) != 1 {
+		t.Fatalf("应只生成一个裸名条目，got=%v", got)
+	}
+	e := got[0]
+	if _, has := e["supports_images"]; has {
+		t.Error("两域视觉不一致时不应声明 supports_images")
+	}
+	if !reflect.DeepEqual(e["modalities"], textOnly) {
+		t.Errorf("modalities 应为纯文本，got=%v", e["modalities"])
+	}
+	if _, has := e["can_disable_thinking"]; has {
+		t.Error("两域 can_disable_thinking 不一致时应省略")
+	}
+	if want := []string{"high"}; !reflect.DeepEqual(e["reasoning_supported_efforts"], want) {
+		t.Errorf("档位应取交集 %v，got=%v", want, e["reasoning_supported_efforts"])
+	}
+	if e["reasoning_default_effort"] != "high" {
+		t.Errorf("默认档应落到交集内，got=%v", e["reasoning_default_effort"])
+	}
+	if want := []string{"high"}; !reflect.DeepEqual(e["supported_reasoning_levels"], want) {
+		t.Errorf("兼容档位应取交集 %v，got=%v", want, e["supported_reasoning_levels"])
+	}
+	if !reflect.DeepEqual(e["realms"], []string{"cn", "global"}) {
+		t.Errorf("realms=%v", e["realms"])
+	}
+
+	// 两域完全一致时能力全部保留（防止合并逻辑把共有能力也删掉）。
+	same := []map[string]any{
+		{"id": "cn:n", "supports_images": true, "modalities": vision,
+			"reasoning_supported_efforts": []string{"low", "high"}, "reasoning_default_effort": "low"},
+		{"id": "global:n", "supports_images": true, "modalities": vision,
+			"reasoning_supported_efforts": []string{"low", "high"}, "reasoning_default_effort": "high"},
+	}
+	n := bareModelEntries(same)[0]
+	if n["supports_images"] != true || !reflect.DeepEqual(n["modalities"], vision) {
+		t.Errorf("两域都支持视觉时应保留，got=%v", n)
+	}
+	if !reflect.DeepEqual(n["reasoning_supported_efforts"], []string{"low", "high"}) || n["reasoning_default_effort"] != "low" {
+		t.Errorf("档位一致时应原样保留（默认档仍取先出现的域），got=%v", n)
+	}
+}
+
+// TestApplyModelEffortFields 两份档位字段同源：reasoning_supported_efforts 原样透出，
+// supported_reasoning_levels 省略关闭档；无档位时两个字段都不写（不输出空数组）。
+func TestApplyModelEffortFields(t *testing.T) {
+	entry := map[string]any{}
+	applyModelEffortFields(entry, "cn", "glm-5.2", []string{"low", "off", "high"}, "high")
+	if want := []string{"low", "off", "high"}; !reflect.DeepEqual(entry["reasoning_supported_efforts"], want) {
+		t.Errorf("reasoning_supported_efforts=%v want %v", entry["reasoning_supported_efforts"], want)
+	}
+	if want := []string{"low", "high"}; !reflect.DeepEqual(entry["supported_reasoning_levels"], want) {
+		t.Errorf("supported_reasoning_levels=%v want %v（应省略 off）", entry["supported_reasoning_levels"], want)
+	}
+	if entry["reasoning_default_effort"] != "high" {
+		t.Errorf("reasoning_default_effort=%v", entry["reasoning_default_effort"])
+	}
+
+	bare := map[string]any{}
+	applyModelEffortFields(bare, "cn", "no-such-model", nil, "")
+	for _, k := range []string{"reasoning_supported_efforts", "reasoning_default_effort", "supported_reasoning_levels"} {
+		if _, has := bare[k]; has {
+			t.Errorf("无档位时不应写 %s，got=%v", k, bare[k])
+		}
+	}
+}
