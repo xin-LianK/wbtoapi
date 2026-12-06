@@ -58,6 +58,25 @@ DEFAULT_ASAR_CANDIDATES = [
     os.path.expanduser("~/AppData/Local/Programs/WorkBuddy/resources/app.asar"),
 ]
 
+# 5.12.3 起安装目录改成版本化布局：`WorkBuddy\versions\<ver>\resources\app.asar`，上面三个固定
+# 路径都不再有文件。这里按版本目录找最新的那个（版本号按数字段排序，取最大）。
+VERSIONED_ASAR_GLOBS = [
+    r"C:\Program Files\WorkBuddy\versions\*\resources\app.asar",
+    r"C:\Program Files (x86)\WorkBuddy\versions\*\resources\app.asar",
+    os.path.expanduser("~/AppData/Local/Programs/WorkBuddy/versions/*/resources/app.asar"),
+]
+
+
+def versioned_asar_candidate():
+    import glob
+    best, best_key = None, None
+    for pat in VERSIONED_ASAR_GLOBS:
+        for path in glob.glob(pat):
+            key = tuple(int(x) for x in re.findall(r"\d+", path.split(os.sep)[-3])[:3])
+            if best_key is None or key > best_key:
+                best, best_key = path, key
+    return best
+
 # 静态提取的锚点：这几个函数名一变，说明客户端重构了，脚本必须报错而不是静默出空结果。
 ANCHORS = [
     ("buildVlmGatewayHeaders", "function buildVlmGatewayHeaders"),
@@ -186,6 +205,8 @@ def load_static_source(args):
             if os.path.exists(c):
                 asar = c
                 break
+        if not asar:
+            asar = versioned_asar_candidate()
     if not asar or not os.path.exists(asar):
         raise SystemExit(
             "找不到 WorkBuddy 的 app.asar。用 --asar 指定，或用 --src 指向已解包目录。"
