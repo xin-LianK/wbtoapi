@@ -951,7 +951,7 @@ type Client struct {
 
 	// CacheRetention 出站对话请求体补 cache_retention 的规则（config upstream.cache_retention 与
 	// cache_retention_models）。nil / 零值 = 不补，这是默认：官方 2.176.0 起对非自定义模型补 long，
-	// 网关现在 UA 报的也是 2.176.0，不补是刻意的偏差（1 小时缓存在部分模型上写入更贵）；补的时候
+	// 网关现在国内版 UA 报的是 2.181.0、国际版 2.176.0，不补是刻意的偏差（1 小时缓存在部分模型上写入更贵）；补的时候
 	// 只按模型白名单放行。面板保存热改，chat 热路径并发读，用 atomic.Pointer 换整份策略。
 	CacheRetention atomic.Pointer[CacheRetentionPolicy]
 
@@ -2241,7 +2241,7 @@ func mergeModelInfos(primary, secondary []ModelInfo) []ModelInfo {
 }
 
 // enterpriseModelsPath 企业模型目录端点路径模板。
-// 依据：官方桌面端内置 CLI 的 ModelsProductProvider（2.161.0 起；国内版现在的 2.176.0、国际版
+// 依据：官方桌面端内置 CLI 的 ModelsProductProvider（2.161.0 起；国内版现在的 2.181.0、国际版
 // 2.165.0 相同）——只有账号有
 // enterpriseId 才调，GET <endpoint>/console/enterprises/{enterpriseId}/config/models，
 // 走请求框架并带内置 CLI 的 UA，超时 5 秒。响应 {"code":0,"data":[模型对象, ...]}，

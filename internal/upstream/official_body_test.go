@@ -55,7 +55,7 @@ func TestInjectOfficialBodyFields(t *testing.T) {
 	}
 }
 
-// TestInjectHarnessMetadata harnessMetadata / initiator 按 CLI 2.176.0 补：首步不带 previous，
+// TestInjectHarnessMetadata harnessMetadata / initiator 按 CLI 2.181.0 补：首步不带 previous，
 // 后续步带 previous，extra_vars 其他键保留，客户端带了的字段不覆盖，末尾不是 user 时不写 initiator。
 func TestInjectHarnessMetadata(t *testing.T) {
 	decode := func(b []byte) map[string]any {

@@ -17,38 +17,41 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
 
-// 官方取值依据：WorkBuddy 桌面端安装包（国内版 WorkBuddy 5.11.3、国际版 5.11.7，两域内置 CLI
-// 都是 @tencent-ai/codebuddy-code 2.176.0）。对话、刷新令牌、模型目录由内置
+// 官方取值依据：WorkBuddy 桌面端安装包（国内版 WorkBuddy 5.12.3、内置 CLI @tencent-ai/codebuddy-code
+// 2.181.0；国际版 WorkBuddy 5.11.7、内置 CLI 2.176.0）。对话、刷新令牌、模型目录由内置
 // CLI 发；积分、签到、成长任务、旅行、上报由桌面端后台服务发。两者用同一套请求框架，UA 段序不同。
 const (
 	// defaultClientVersionCN / defaultClientVersionGlobal 两域桌面端版本（UA、X-IDE-Version 与 X-Client-Version）。
 	// config upstream.client_version 可覆盖（两域共用一个值，空 = 内置默认）。
-	// 国内版 5.11.3 是 2026-11-12 构建（Windows 包，11-16 读 app.asar 的 package.json 核对）；
+	// 国内版 5.12.3 是 2026-12-02 构建（本机 Windows 包，12-06 读 app.asar 的 package.json 核对）；
 	// 国际版 5.11.7（macOS arm64 包 5.11.7.44923190，2026-11-26 发布，上游核对）。
-	defaultClientVersionCN     = "5.11.3"
+	defaultClientVersionCN     = "5.12.3"
 	defaultClientVersionGlobal = "5.11.7"
 	// defaultCliVersionCN / defaultCliVersionGlobal 两域桌面端内置 CLI 的版本（UA 的 `CLI/<ver>` 段与
 	// extra_vars.harnessMetadata.harnessVersion）。config upstream.cli_version 可覆盖（两域共用一个值，空 = 内置默认）。
-	// 两域 5.11.3 / 5.11.7 内置的都是 2.176.0。
-	defaultCliVersionCN     = "2.176.0"
+	// 国内版 5.12.3 内置 2.181.0（12-06 读 cli/package.json），国际版 5.11.7 内置 2.176.0。
+	defaultCliVersionCN     = "2.181.0"
 	defaultCliVersionGlobal = "2.176.0"
 	// deploymentType 两域 product.json 的 deploymentType。官方请求框架的 ProductEndpointHttpInterceptor
 	// 把它作为 X-Product 加到经过框架的每个请求上（对话、刷新令牌、模型目录、积分等都在内）。
 	deploymentType = "SaaS"
 	// X-Stainless-* 的固定取值依据：内置 CLI 的对话经 OpenAI SDK（@openai 的 JS 版）发出，SDK 的
-	// buildHeaders 给每个请求加这组头（见 cli/dist/lazy-lite-wb/3043.*.mjs，2.161.0、2.165.0 与
-	// 2.176.0 是同一份：2.176.0 的分块仍是 3043.50ee4dca.mjs，11-16 核对），
-	// axiosToFetchAdapter 把 SDK 的头原样交给出站（只删 authorization 与 user-agent）。
-	//   - stainlessPackageVersion：SDK 版本（X-Stainless-Package-Version），两域内置 CLI 同为 6.25.0。
+	// buildHeaders 给每个请求加这组头（SDK 分块在 cli/dist/lazy-lite-wb/：2.161.0、2.165.0 与 2.176.0
+	// 都是 3043.50ee4dca.mjs，11-16 核对；国内版 2.181.0 换到 5036.96e9192b.mjs，12-06 核对，
+	// 两次头名集合相同），axiosToFetchAdapter 把 SDK 的头原样交给出站（只删 authorization 与 user-agent）。
+	//   - stainlessPackageVersionCN / stainlessPackageVersionGlobal：SDK 版本（X-Stainless-Package-Version）。
+	//     国内版 5.12.3 内置 7.39.0（12-06 读 lazy-lite-wb/5036 分块，头名集合未变）；
+	//     国际版 5.11.7 内置 6.25.0。
 	//   - stainlessTimeout：X-Stainless-Timeout，SDK 取客户端 timeout（桌面端 resolveRequestTimeoutMs
 	//     默认 1200000ms，未设 CODEBUDDY_FIRST_TOKEN_TIMEOUT_MS）/1000 = 1200。
 	//   - stainlessRetryCount：X-Stainless-Retry-Count 是当前重试计数；桌面端 maxRetries=0，只发一次，恒 0。
-	stainlessPackageVersion = "6.25.0"
-	stainlessTimeout        = "1200"
-	stainlessRetryCount     = "0"
+	stainlessPackageVersionCN     = "7.39.0"
+	stainlessPackageVersionGlobal = "6.25.0"
+	stainlessTimeout              = "1200"
+	stainlessRetryCount           = "0"
 	// nodeRuntimeVersionCN / nodeRuntimeVersionGlobal 两域桌面端 Electron 内置的 Node 版本
-	// （X-Stainless-Runtime-Version = process.version）。国内版 5.11.3、国际版 5.9.4 都是 Electron 37.10.3
-	// 内置 v22.21.1（2026-10-28、10-31 读 Electron Framework 实测；5.11.3 的 Windows 包 11-16 读
+	// （X-Stainless-Runtime-Version = process.version）。国内版 5.12.3、国际版 5.11.7 都是 Electron 37.10.3
+	// 内置 v22.21.1（2026-10-28、10-31 读 Electron Framework 实测；5.12.3 的 Windows 包 12-06 读
 	// 安装目录 version 文件仍是 37.10.3，并在 WorkBuddy.exe 里读到 v22.21.1，与 5.8.x 相同）。
 	nodeRuntimeVersionCN     = "v22.21.1"
 	nodeRuntimeVersionGlobal = "v22.21.1"
@@ -87,7 +90,7 @@ func applicationNameFor(a *auth.Auth) string {
 
 // defaultCLIUA 内置 CLI 的 UA（UserAgentHttpInterceptor）：
 // `<platform>/<ver> <applicationName>/<ver> CLI/<cli>`，platform 由桌面端固定传 "WorkBuddy"。
-// 国内版 `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`，国际版 `WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`。
+// 国内版 `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0`，国际版 `WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`。
 func (c *Client) defaultCLIUA(a *auth.Auth) string {
 	v := c.clientVersion(a)
 	return "WorkBuddy/" + v + " " + applicationNameFor(a) + "/" + v + " CLI/" + c.cliVersion(a)
@@ -97,9 +100,9 @@ func (c *Client) defaultCLIUA(a *auth.Auth) string {
 // `<applicationName>/<ver> <platform>/<ver> CLI/<cli>`。后台服务的 platform 取产品配置的
 // applicationName（WorkbuddyClientInfoProvider.initClientInfo）：桌面端只给内置 CLI 的进程设
 // CLIENT_INFO_PLATFORM=WorkBuddy，后台服务的子进程环境里没有（buildDaemonProcessEnv），所以两段都是
-// 应用名。国内版 `WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0`，和 CLI 的 UA 一样；国际版
+// 应用名。国内版 `WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0`，和 CLI 的 UA 一样；国际版
 // `workbuddy-ai/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0`。2026-10-31 读 5.8.3、5.9.4 安装包核对，
-// 11-26 随国际版 5.11.7 复读（UA 段序未变），同类项目
+// 11-26 随国际版 5.11.7 复读、12-06 随国内版 5.12.3 复读（UA 段序未变），同类项目
 // misakano7545/workbuddy2api-panel 的真机抓包也是这样；1.8.0 及以前国际版第二段发的是 WorkBuddy。
 func (c *Client) defaultDaemonUA(a *auth.Auth) string {
 	app, v := applicationNameFor(a), c.clientVersion(a)
@@ -249,7 +252,7 @@ type ChatMeta struct {
 	Identity string
 }
 
-// ChatHeaders 设置 chat 出站请求头。形状对齐桌面端内置 CLI 的对话请求（国内版 2.176.0、国际版
+// ChatHeaders 设置 chat 出站请求头。形状对齐桌面端内置 CLI 的对话请求（国内版 2.181.0、国际版
 // 2.165.0，见文件头），10-19 生产用国内版、国际版个人号逐项实测均 200（当时两域都是 2.161.0）：
 //   - 官方对话请求不带 Origin / Referer / Accept-Language / X-CodeBuddy-Request / X-Machine-ID /
 //     X-Session-ID，也不带 X-No-*（那几个只在登录前的 auth/state、auth/token 上发）。
@@ -357,7 +360,7 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	}
 }
 
-// desktopProfile 当前用桌面端（5.11.3 / 5.11.4）形态；显式 "legacy" 回到旧形态（回滚对照用）。
+// desktopProfile 当前用桌面端（5.12.3 / 5.11.7）形态；显式 "legacy" 回到旧形态（回滚对照用）。
 func (c *Client) desktopProfile() bool {
 	return !strings.EqualFold(strings.TrimSpace(c.Profile), "legacy")
 }
@@ -571,7 +574,7 @@ func clientPlatform(platform string) string {
 	}
 }
 
-// injectClientIdentity 注入官方桌面端 5.11.3（国内版）/ 5.11.4（国际版）起对第一方来源统一追加的
+// injectClientIdentity 注入官方桌面端 5.11.3（国内版，5.12.3 沿用）/ 5.11.4（国际版）起对第一方来源统一追加的
 // 客户端身份头：X-Client-Version、X-Client-Platform、X-Client-Product。
 // 依据（实包核对 app/main/client-identity.js、index.js、server.js、proxy-env2.js、sidecar-manager.js）：
 //   - X-Client-Version：桌面端版本（c.clientVersion(a)）；
@@ -618,7 +621,7 @@ func (c *Client) injectSDKHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("X-Stainless-Retry-Count", stainlessRetryCount)
 	req.Header.Set("X-Stainless-Timeout", stainlessTimeout)
 	req.Header.Set("X-Stainless-Lang", "js")
-	req.Header.Set("X-Stainless-Package-Version", stainlessPackageVersion)
+	req.Header.Set("X-Stainless-Package-Version", stainlessPackageVersionFor(a))
 	req.Header.Set("X-Stainless-OS", stainlessOS(deviceOS))
 	req.Header.Set("X-Stainless-Arch", stainlessArch(deviceArch))
 	req.Header.Set("X-Stainless-Runtime", "node")
@@ -631,6 +634,15 @@ func nodeRuntimeVersion(a *auth.Auth) string {
 		return nodeRuntimeVersionGlobal
 	}
 	return nodeRuntimeVersionCN
+}
+
+// stainlessPackageVersionFor 本次对话 X-Stainless-Package-Version 的取值：按账号域取内置 CLI 的 SDK 版本
+// （两域 CLI 不是同一版，国内版 5.12.3 的 2.181.0 换到了 SDK 7）。
+func stainlessPackageVersionFor(a *auth.Auth) string {
+	if a != nil && a.IsGlobal() {
+		return stainlessPackageVersionGlobal
+	}
+	return stainlessPackageVersionCN
 }
 
 // stainlessOS 复刻 OpenAI SDK 的 normalizePlatform（lazy-lite-wb/3043）：把 Node 的 process.platform

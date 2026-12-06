@@ -14,7 +14,7 @@ import (
 
 // TestChatHeadersOfficialShape chat 出站头对齐官方 CLI 的对话请求（10-19 生产逐项实测）：
 // 该带的都带，官方对话请求里没有的一个都不带；企业号加 X-Enterprise-Id 与同值的 X-Tenant-Id；
-// 两域（国内版 5.11.3、国际版 5.11.7，内置 CLI 都是 2.176.0）都带 X-Agent-Runtime: local-agent。
+// 两域（国内版 5.12.3 / CLI 2.181.0、国际版 5.11.7 / CLI 2.176.0）都带 X-Agent-Runtime: local-agent。
 func TestChatHeadersOfficialShape(t *testing.T) {
 	auth.SetGlobalEnabled(true)
 	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
@@ -57,12 +57,12 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 				"X-Client-Version":  (&Client{}).clientVersion(tc.a),
 				"X-Client-Platform": "macos",
 				"X-Client-Product":  applicationNameFor(tc.a),
-				// OpenAI SDK 的 8 个 X-Stainless-*（见 injectSDKHeaders）：两域内置 CLI 同一份 SDK，
-				// 设备指纹是 Mac arm64、Electron 内置 v22.21.1，取值与域无关。
+				// OpenAI SDK 的 8 个 X-Stainless-*（见 injectSDKHeaders）：SDK 版本按域取（国内版 7.39.0、
+				// 国际版 6.25.0），设备指纹是 Mac arm64、Electron 内置 v22.21.1，其余取值与域无关。
 				"X-Stainless-Retry-Count":     "0",
 				"X-Stainless-Timeout":         "1200",
 				"X-Stainless-Lang":            "js",
-				"X-Stainless-Package-Version": "6.25.0",
+				"X-Stainless-Package-Version": stainlessPackageVersionFor(tc.a),
 				"X-Stainless-OS":              "MacOS",
 				"X-Stainless-Arch":            "arm64",
 				"X-Stainless-Runtime":         "node",

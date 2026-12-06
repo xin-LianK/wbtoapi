@@ -6,11 +6,11 @@
 
 | 项 | 国内版 | 国际版 |
 |---|---|---|
-| 桌面端安装包 | WorkBuddy 5.11.3（macOS arm64；Windows 包同为 5.11.3） | WorkBuddy AI 5.11.7.44923190（macOS arm64） |
-| 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.176.0 | 2.176.0 |
+| 桌面端安装包 | WorkBuddy 5.12.3（Windows 包，本机安装目录） | WorkBuddy AI 5.11.7.44923190（macOS arm64） |
+| 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.181.0（OpenAI SDK 7.39.0） | 2.176.0（OpenAI SDK 6.25.0） |
 | `applicationName`（product.json） | `WorkBuddy` | `workbuddy-ai` |
 
-2026-10-20 从官网下载两个安装包（当时国内版是 5.8.3、国际版是 5.8.4），只解包阅读，没有运行；国内版 5.9.3（2026-10-28）、国际版 5.9.4（2026-10-31）出来后照同样的做法重新对过，见[与桌面端 5.9.3 的对照](#与桌面端-593-的对照)和[与国际版桌面端 5.9.4 的对照](#与国际版桌面端-594-的对照)；国内版 5.11.3 是 11-16 从本机安装目录读的，见[与桌面端 5.11.3 的对照](#与桌面端-5113-的对照)。要看的文件有三处：
+2026-10-20 从官网下载两个安装包（当时国内版是 5.8.3、国际版是 5.8.4），只解包阅读，没有运行；国内版 5.9.3（2026-10-28）、国际版 5.9.4（2026-10-31）出来后照同样的做法重新对过，见[与桌面端 5.9.3 的对照](#与桌面端-593-的对照)和[与国际版桌面端 5.9.4 的对照](#与国际版桌面端-594-的对照)；国内版 5.11.3 是 11-16 从本机安装目录读的，见[与桌面端 5.11.3 的对照](#与桌面端-5113-的对照)；国内版 5.12.3 是 12-06 读的，见[与国内版桌面端 5.12.3 的对照](#与国内版桌面端-5123-的对照)。要看的文件有三处：
 
 - `app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`：内置 CLI，对话、模型目录、联网搜索、备用入口切换都由它做；
 - `app.asar.unpacked/cli/product.json`：版本、`applicationName`、产品开关与备用入口配置；
@@ -140,6 +140,16 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
   - `initiator`（`MessageInitiatorRequestProcessor`）：末尾消息是普通 `role: "user"` 时写 `"user"`，末尾是 `tool` 等非 `user` 角色时不写。
 - 未确认：以上三条都只做了读包与离线单测，没有在真实账号上在线回归；`cache_retention: "long"` 在各模型上的实际计费与缓存命中影响也未实测（网关仍按 `upstream.cache_retention` 配置决定，默认不补）。
 
+### 与国内版桌面端 5.12.3 的对照
+
+2026-12-06 读本机安装的国内版 `5.12.3`（`C:\Program Files\WorkBuddy\versions\5.12.3`，安装于 12-03）。这一版起安装目录改成版本化布局 `versions/<ver>/resources/app.asar`，自动找包的脚本要认这个路径。变化只在取值，请求头与接口路径的形状没变：
+
+- 版本与构建信息：桌面端 `5.12.3`、内置 CLI `2.181.0`（`app.asar.unpacked/cli/package.json`），`cli/product.json` 的 `commit` 是 `ecf7b820832c1ea9d8139651012fe64f67514636`、`date` 是 `2026-12-02T17:49:27.233Z`（`1796233767233`）。网关的 `defaultClientVersionCN` / `defaultCliVersionCN` / `desktopCommitCN` / `desktopReleaseDateCN` 跟着换。
+- `X-Stainless-Package-Version`：CLI 里的 OpenAI SDK 从 6.25.0 升到 `7.39.0`（`cli/dist/lazy-lite-wb/5036.*.mjs`），头名集合未变（`Retry-Count` / `Timeout` / `Lang` / `OS` / `Arch` / `Runtime` / `Runtime-Version` 照旧，`Helper-Method`、`Poll-Helper` 这类只在对应端点才带）。网关按账号域取：国内版 7.39.0、国际版仍是 6.25.0。
+- Electron 仍是 `37.10.3`（安装目录 `version` 文件为 `37.10.3-43`），Node 仍按 `v22.21.1` 发，`X-Stainless-Timeout: 1200` 与 `Retry-Count: 0` 未变。
+- 静态形态对比（30 个头、107 个端点、122 个事件码、结构锚点 5/5）与 5.11.3 相比头层零漂移，只有新增端点 `/v2/user-asset/wb-plugin/get-list`、`/v3/user-asset`、`/v3/user-asset/actions` 与新增事件 `loop_jev_dismissed`；这些都是资产与插件相关，网关不代理。
+- 未确认：CLI 7.x 是否改动对话请求体（例如流式 usage 的默认项），只核了头名集合与 SDK 版本，没有跑真实账号核对请求体。
+
 ## 几类请求
 
 | | 对话 | 上报、外观、专家列表、登录、刷新令牌 | 积分、签到 | 成长中心、积分补偿、新手礼包、试用、账号资料 | 联网搜索 |
@@ -172,7 +182,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 
 对话请求另有这些头和字段：
 
-- 对话请求由 OpenAI Node SDK 6.25.0 组好，再经内置 CLI 的 `axiosToFetchAdapter` 交给请求框架发出：SDK 加的头只去掉 `Authorization` 和 `User-Agent`，其余照发（只有设了跳过内部头的环境变量时才删）。所以对话的 `Accept` 是 SDK 的 `application/json`（`chat/completions` 不是二进制端点，走 `buildHeaders` 的默认 `Accept`；这版 SDK 流式也不改 `Accept`，由请求体 `stream:true` 决定流式），另带 8 个 `X-Stainless-*`：`Retry-Count: 0`（`maxRetries` 为 0，只发一次）、`Timeout: 1200`（SDK 把请求级超时回落到客户端超时，桌面端 `resolveRequestTimeoutMs` 默认 1200000ms，/1000）、`Lang: js`、`Package-Version: 6.25.0`、`OS: MacOS`（`normalizePlatform(process.platform)`，darwin → MacOS）、`Arch: arm64`（`normalizeArch(process.arch)`）、`Runtime: node`、`Runtime-Version`（运行 CLI 的 Node 的版本：桌面端以 `ELECTRON_RUN_AS_NODE` 在 Electron 里跑 CLI，两域 5.9.3 / 5.8.4 的 mac 包都是 Electron 37.10.3、内置 Node `v22.21.1`，2026-10-28 分别读 `Electron Framework` 实测，国际版 5.9.4 也一样；国内版 5.11.3 的 Windows 包 11-16 读到的是同一个 Electron 和 Node）。SDK 所在的分块（`lazy-lite-wb/3043.50ee4dca.mjs`）5.8.3 和 5.9.3 一字不差，国际版 5.9.4 内置的 CLI 和国内版 5.9.3 相同，5.11.3 内置的 2.176.0 仍是这一块。网关 2026-10-28 起照这组值发（`injectSDKHeaders`）：`OS` / `Arch` 不取网关所在机器而是照设备指纹（`deviceOS` / `deviceArch`）映射，与设备信息同源；`client_name="SaaS"`（旧行为）不伪装桌面端，不发 `X-Stainless-*`，`Accept` 回落 `application/json, text/event-stream`；
+- 对话请求由 OpenAI Node SDK 组好（国际版 5.11.7 内置 6.25.0，国内版 5.12.3 内置 7.39.0，头名集合相同），再经内置 CLI 的 `axiosToFetchAdapter` 交给请求框架发出：SDK 加的头只去掉 `Authorization` 和 `User-Agent`，其余照发（只有设了跳过内部头的环境变量时才删）。所以对话的 `Accept` 是 SDK 的 `application/json`（`chat/completions` 不是二进制端点，走 `buildHeaders` 的默认 `Accept`；这版 SDK 流式也不改 `Accept`，由请求体 `stream:true` 决定流式），另带 8 个 `X-Stainless-*`：`Retry-Count: 0`（`maxRetries` 为 0，只发一次）、`Timeout: 1200`（SDK 把请求级超时回落到客户端超时，桌面端 `resolveRequestTimeoutMs` 默认 1200000ms，/1000）、`Lang: js`、`Package-Version: <内置 CLI 的 SDK 版本>`、`OS: MacOS`（`normalizePlatform(process.platform)`，darwin → MacOS）、`Arch: arm64`（`normalizeArch(process.arch)`）、`Runtime: node`、`Runtime-Version`（运行 CLI 的 Node 的版本：桌面端以 `ELECTRON_RUN_AS_NODE` 在 Electron 里跑 CLI，两域 5.9.3 / 5.8.4 的 mac 包都是 Electron 37.10.3、内置 Node `v22.21.1`，2026-10-28 分别读 `Electron Framework` 实测，国际版 5.9.4 也一样；国内版 5.11.3 的 Windows 包 11-16 读到的是同一个 Electron 和 Node）。SDK 所在的分块（`lazy-lite-wb/3043.50ee4dca.mjs`）5.8.3 和 5.9.3 一字不差，国际版 5.9.4 内置的 CLI 和国内版 5.9.3 相同，5.11.3 内置的 2.176.0 仍是这一块。网关 2026-10-28 起照这组值发（`injectSDKHeaders`）：`OS` / `Arch` 不取网关所在机器而是照设备指纹（`deviceOS` / `deviceArch`）映射，与设备信息同源；`client_name="SaaS"`（旧行为）不伪装桌面端，不发 `X-Stainless-*`，`Accept` 回落 `application/json, text/event-stream`；
 - `X-Agent-Intent: craft`、`X-Agent-Type: main`、`X-Agent-Purpose: conversation`；
 - `X-Agent-Runtime: local-agent`：2.165.0 起才有（国内版 5.9.3 起、国际版 5.9.4 起；国内版 5.11.3 内置的 2.176.0 也带），取会话元数据的 `agentRuntime`，桌面端给本机的会话设 `local-agent`；国际版 5.8.4 内置的 2.161.0 不发。网关两域都发（国际版 2026-10-31 起）；
 - `X-IDE-Name` / `X-IDE-Type: WorkBuddy`，`X-IDE-Version` 为桌面端版本；
