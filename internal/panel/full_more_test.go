@@ -30,6 +30,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/selfupdate"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream/upstreamtest"
 )
 
 // waitPanelUntil 轮询直到条件成立（最长 5s，每 5ms 一次）。
@@ -110,6 +111,27 @@ func TestImportCNBranches(t *testing.T) {
 		}
 		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, checkinPathCN, "")); got != 1 {
 			t.Fatalf("应签到一次，实际 %d", got)
+		}
+	})
+
+	t.Run("幂等已签也标今日已签并带入到期批次", func(t *testing.T) {
+		p, up, _ := newLoginPanel(t)
+		// 「今天已签到」是上游幂等拒绝：导入仍算已签，否则面板按钮一直显示未签。
+		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoOK(`{"code":14001,"msg":"今日已签到"}`))
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(upstreamtest.List(
+			upstreamtest.Package(100, 88, `"CycleEndTime":"2099-01-01 00:00:00"`))))
+		item := `{"auth":{"accessToken":"at-once","refreshToken":"rt-once","domain":"www.codebuddy.cn"},` +
+			`"account":{"uid":"u-once","nickname":"已签号"}}`
+		if resp := postFile(t, p, "/panel/api/import", []byte(item)); resp["imported"] != float64(1) {
+			t.Fatalf("导入结果不对: %v", resp)
+		}
+		st := mustStatus(t, p, "u-once")
+		if !st.CheckinDone {
+			t.Fatal("幂等「已签到」应标记今日已签")
+		}
+		// 到期批次不进池，新号就参与不了「快过期优先」加权（pool.expiring_first）。
+		if st.CreditsEarliestExpiry.IsZero() || st.CreditsEarliestRemaining != 88 {
+			t.Fatalf("余额刷新未带入到期批次: %+v", st)
 		}
 	})
 

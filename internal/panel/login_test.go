@@ -404,6 +404,32 @@ func TestLoginPollCNPersonalSuccess(t *testing.T) {
 	autoWantCode(t, loginPollState(p, state), http.StatusNotFound)
 }
 
+// 国内个人号登录遇上游「今天已签到」：仍算已签，且不写 checkin_message（否则登录弹窗不自动关）。
+func TestLoginPollCNPersonalAlreadyCheckedIn(t *testing.T) {
+	p, up, _ := newLoginPanel(t)
+	loginRouteState(up, loginCNHost, "st-ck", "https://auth.example/c")
+	loginRouteToken(up, loginCNHost, `{"accessToken":"at-ck","refreshToken":"rt-ck","expiresIn":3600,"domain":"copilot.tencent.com"}`)
+	loginRouteAccount(up, loginCNHost, `{"uid":"u-ck","nickname":"已签号"}`)
+	up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoOK(`{"code":14001,"msg":"今日已签到"}`))
+	up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(upstreamtest.List(
+		upstreamtest.Package(100, 88, `"CycleEndTime":"2099-01-01 00:00:00"`))))
+
+	start := loginStartOK(t, p, `{}`)
+	rec := loginPollState(p, fmt.Sprint(start["state"]))
+	autoWantCode(t, rec, http.StatusOK)
+	resp := autoDecode(t, rec)
+	if resp["done"] != true {
+		t.Fatalf("登录应完成: %v", resp)
+	}
+	if msg, _ := resp["checkin_message"].(string); msg != "" {
+		t.Fatalf("幂等已签不应写 checkin_message: %v", resp)
+	}
+	st := mustStatus(t, p, "u-ck")
+	if !st.CheckinDone || st.CreditsEarliestRemaining != 88 {
+		t.Fatalf("应标今日已签并带入到期批次: %+v", st)
+	}
+}
+
 // 国内企业号成功：跳过签到，照常查企业额度；部门全名落盘。查额度是后台服务 AuthService 的请求，带企业头、
 // 不带 X-Department-Info（同官方）。
 func TestLoginPollCNEnterpriseSuccess(t *testing.T) {
