@@ -22,9 +22,24 @@ export function AccountName({ a }: { a: Account }) {
         {a.note && a.nickname && <span className="truncate text-xs text-muted">{a.nickname}</span>}
         <RealmChips a={a} />
         <ProductChip a={a} />
+        <SessionDeadHint a={a} />
       </div>
       <div className="truncate font-mono text-xs text-muted">{a.uid.length > 16 ? a.uid.slice(0, 16) + '…' : a.uid}</div>
     </div>
+  )
+}
+
+/**
+ * 疑似登录失效：保活刷新连着回 12153（session dead）但还没到禁用阈值。只给一个灰点，
+ * 命中就说明这个号下一次刷新大概率要重新扫码（连续 3 次自动禁用，见 pool.SessionDeadThreshold）。
+ */
+export function SessionDeadHint({ a }: { a: Account }) {
+  const n = a.session_dead_fails || 0
+  if (a.disabled || n <= 0) return null
+  return (
+    <Hint tip={`保活刷新连续 ${n} 次返回 12153（session dead），疑似登录失效；连续 3 次会自动禁用，需要重新扫码`}>
+      <span className="inline-block size-1.5 shrink-0 rounded-full bg-muted" aria-label="疑似登录失效" />
+    </Hint>
   )
 }
 

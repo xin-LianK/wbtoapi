@@ -76,6 +76,8 @@ export interface Account {
   token_usage?: TokenUsage
   model_costs?: ModelCost[]
   consecutive_fails: number
+  /** 连续 12153（session dead）计数：保活/请求撞到登录失效的进度，达 3 次自动禁用 */
+  session_dead_fails?: number
   degrade_until?: string
   in_flight: number
   breaker_fails: number
