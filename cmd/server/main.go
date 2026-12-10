@@ -50,8 +50,9 @@ import (
 )
 
 // appVersion 网关版本（fork 版：面板 + 任务体系），透出到 /panel/api/overview。
-// 1.28.1-panel：导入与扫码登录补今日已签标记与快过期积分到期批次。
-const appVersion = "1.28.1-panel"
+// 1.28.2-panel：刷新拿到的新令牌立即落盘（取账号失败不再丢弃）、刷新请求发包后不重放；
+// 国际版出站身份对齐 5.12.3；账号列表显示疑似登录失效。
+const appVersion = "1.28.2-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
