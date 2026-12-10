@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/linguo2625469/workbuddy2api-panel
 
-// harness.go 按对话轮（X-Conversation-Request-ID）跟踪内置 CLI（国内版 2.181.0 / 国际版 2.176.0）的
+// harness.go 按对话轮（X-Conversation-Request-ID）跟踪内置 CLI（两域 2.181.0）的
 // extra_vars.harnessMetadata 步骤状态（stepIndex 与上一步的 X-Conversation-Message-ID）。
 //
-// 依据：WorkBuddy 桌面端 5.12.3 / 5.11.7 内置 CLI 2.181.0 / 2.176.0（codebuddy-lite-wb.mjs 的
+// 依据：WorkBuddy 桌面端 5.12.3 内置 CLI 2.181.0（codebuddy-lite-wb.mjs 的
 // allocateHarnessStep / buildHarnessMetadata / withModelMessageCorrelation /
 // startRetriedModelAttempt）：
 //   - 同一对话轮（同 X-Conversation-Request-ID）内第 1 次模型调用 stepIndex=0、不带 previous；
