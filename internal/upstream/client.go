@@ -16,6 +16,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"regexp"
@@ -951,7 +952,7 @@ type Client struct {
 
 	// CacheRetention 出站对话请求体补 cache_retention 的规则（config upstream.cache_retention 与
 	// cache_retention_models）。nil / 零值 = 不补，这是默认：官方 2.176.0 起对非自定义模型补 long，
-	// 网关现在国内版 UA 报的是 2.181.0、国际版 2.176.0，不补是刻意的偏差（1 小时缓存在部分模型上写入更贵）；补的时候
+	// 网关现在两域 UA 报的都是 2.181.0，不补是刻意的偏差（1 小时缓存在部分模型上写入更贵）；补的时候
 	// 只按模型白名单放行。面板保存热改，chat 热路径并发读，用 atomic.Pointer 换整份策略。
 	CacheRetention atomic.Pointer[CacheRetentionPolicy]
 
@@ -1300,15 +1301,12 @@ func (c *Client) webBase(a *auth.Auth) string {
 	return cnProductEndpoint
 }
 
-// jsonAttempt 一次 JSON 请求的结果。status 为 0 表示传输错误（没拿到 HTTP 状态）；
-// parseFailed 表示 HTTP 2xx 但响应体不是合法信封（刷新令牌按「200 但响应体不合格」
-// 换 IP 时要区分）。
+// jsonAttempt 一次 JSON 请求的结果。status 为 0 表示传输错误（没拿到 HTTP 状态）。
 type jsonAttempt struct {
-	data        json.RawMessage
-	raw         []byte
-	status      int
-	err         error
-	parseFailed bool
+	data   json.RawMessage
+	raw    []byte
+	status int
+	err    error
 }
 
 // doJSON 发请求并解信封；HTTP 非 2xx 或业务 code != 0 时返回带 body 片段的 *Error。
@@ -1343,7 +1341,7 @@ func (c *Client) doJSONAttempt(req *http.Request, rt http.RoundTripper) jsonAtte
 	}
 	var env apiEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return jsonAttempt{status: resp.StatusCode, raw: raw, parseFailed: true,
+		return jsonAttempt{status: resp.StatusCode, raw: raw,
 			err: fmt.Errorf("parse failed: %w (body: %s)", err, truncate(string(raw), 120))}
 	}
 	if env.Code != 0 {
@@ -1362,28 +1360,54 @@ func (c *Client) doJSONAttempt(req *http.Request, rt http.RoundTripper) jsonAtte
 // refreshIOTimeout 刷新端点网络 I/O 上限（两段式锁外执行，防上游 hang 长占锁）。
 const refreshIOTimeout = 30 * time.Second
 
-// refreshTimeoutCN 国内版刷新令牌的超时（官方桌面端 8 秒；只在原超时更长时下调）；测试可调。
-var refreshTimeoutCN = 8 * time.Second
+// refreshTimeoutCN 国内版刷新令牌的超时：上游对 refreshToken 做一次性轮换，客户端过早取消会
+// 「上游已换、本地没收到」丢掉新令牌（原 8 秒过紧，放宽到 15 秒）；测试可调。
+var refreshTimeoutCN = 15 * time.Second
 
-// refreshAccountTimeout 刷新后取账号的超时（官方桌面端 4 秒）；测试可调。
-var refreshAccountTimeout = 4 * time.Second
+// refreshAccountTimeout 刷新后只读拉取账号资料的超时（原 4 秒，放宽到 8 秒）；测试可调。
+var refreshAccountTimeout = 8 * time.Second
+
+// preSendRefreshError 标记刷新请求还没写出到上游连接就失败（DNS / 拨号 / TLS 握手失败）：
+// 此时一次性 refreshToken 尚未离开本机，换 IP 重发是安全的。
+type preSendRefreshError struct {
+	err error
+}
+
+func (e *preSendRefreshError) Error() string { return e.err.Error() }
+func (e *preSendRefreshError) Unwrap() error { return e.err }
+
+// isPreSendNetError 判断传输错误是否明确发生在请求写出之前（DNS 解析或 TCP 拨号阶段）。
+func isPreSendNetError(err error) bool {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
+func isProxyDialError(err error) bool {
+	var de *proxyDialError
+	return errors.As(err, &de)
+}
 
 // refreshTokenExpiresInMax refresh 响应 expiresIn 的量级上限（10 年，纯防御值：
 // 早先实测 R-D 响应恒 5184000=60d，2026-10-20 生产实测是 2592000=30d）。超限视为上游脏数据，不写 ExpiresAt（保留旧值），
 // 防止 NeedsRefresh 永假导致 token 永不刷新反而真过期失效。
 const refreshTokenExpiresInMax = 10 * 365 * 24 * time.Hour
 
-// RefreshToken 刷新 access token；成功时更新 a 的字段（缺省值保留旧值），
-// 调用方负责 SaveAtomic。
+// RefreshToken 刷新 access token；拿到新令牌后立即写回并在设了 FilePath 时原子落盘。
 //
-// 并发安全模型（单飞 + 两段式）：
+// 并发与一次性轮换安全模型（单飞 + 先落盘后核对 + 禁止重放）：
 //   - **单飞**：同一账号（UID）同一时刻只允许一个 refresh 在途，其余调用等待并
-//     原样复用首个结果。上游对 refreshToken 有反重放：RT 被消费后再用会撞 12153
-//     （refresh token is invalid）并把整条 RT 链作废，账号从此恒 401、只能人工
-//     重新登录（issue #215：scheduler keepalive / handler 临近过期刷新 / signin
-//     会并发触发同一账号）。所以单飞在这里是保号手段，而不只是省流量。
-//   - 首个调用内部仍是两段式：锁内读快照 → 锁外 I/O（30s）→ 锁内校验快照一致后
-//     写回；写回前若发现另一刷新已完成（两 token 同时变化）则直接采用。
+//     原样复用首个结果。上游对 refreshToken 有反重放（一次性轮换 + 重放吊销）：RT 被
+//     消费后再用会撞 12153（refresh token revoked）并把整条 RT 链作废，账号从此
+//     只能重新扫码（issue #215 / 上游 #22）。所以单飞在这里是保号手段。
+//   - **先落盘后核对**：第一步 /v2/plugin/auth/token/refresh 只要返回新令牌就立即写回
+//     内存并原子落盘；第二步只读拉账号（GET /v2/plugin/account）失败、超时或身份字段
+//     漂移都只记 WARN，不丢新 RT——旧 RT 已被消费，丢新令牌等于作废整条链。
+//   - **禁止重放**：只有请求尚未写出（DNS / 拨号 / TLS 握手失败）时才换 IP 重发；
+//     请求写出后的 408/502/503/读超时一律不重发。
 //   - 12153 兜底：若磁盘 auth 文件已被其他进程（server + signin 双进程部署）刷新
 //     过，则采纳磁盘 token 重试一次——进程内单飞挡不住跨进程竞态。
 func (c *Client) RefreshToken(a *auth.Auth) error {
@@ -1407,14 +1431,14 @@ func (c *Client) RefreshToken(a *auth.Auth) error {
 		err = c.refreshTokenOnce(a)
 	}
 
-	// 先写结果再关 channel：等待者 <-f.done 之后读到的一定是最终 err。
-	f.err = err
-	close(f.done)
+	// 持锁移除 in-flight 票据后再写结果并关 channel：否则被唤醒方或新请求会命中刚结束的旧票据。
 	c.refreshMu.Lock()
 	delete(c.refreshInFlight, key)
 	if err == nil {
 		delete(c.refresh401Fail, key)
 	}
+	f.err = err
+	close(f.done)
 	c.refreshMu.Unlock()
 	return err
 }
@@ -1471,6 +1495,21 @@ func bearerToken(req *http.Request) string {
 //   - 若并发请求已完成刷新（当前 AccessToken 与本次 401 所用的 usedToken 不同），直接返回 (true, nil)；
 //   - 同一 RefreshToken 刚在 refreshAfter401Cooldown 内按需刷新失败过时，直接复用上次错误；
 //   - 刷新成功且设了 FilePath 时原子落盘（同新 token 多路并发唤醒只落盘一次），返回 (true, nil)。
+//
+// markRefreshSaved 记下「该账号当前 AccessToken 已在刷新流程内原子落盘」，RefreshAfter401
+// 据此跳过重复写盘。
+func (c *Client) markRefreshSaved(key, accessToken string) {
+	if accessToken == "" {
+		return
+	}
+	c.refreshMu.Lock()
+	if c.refresh401Saved == nil {
+		c.refresh401Saved = make(map[string]string)
+	}
+	c.refresh401Saved[key] = accessToken
+	c.refreshMu.Unlock()
+}
+
 func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 	if a == nil {
 		return false, nil
@@ -1564,6 +1603,11 @@ func adoptNewerTokensFromDisk(a *auth.Auth) bool {
 	if disk.RefreshToken == a.RefreshToken {
 		return false
 	}
+	// 单调性守卫：内存与磁盘都有明确到期时间、磁盘更早，说明磁盘是这次写盘失败留下的旧凭证，
+	// 绝不倒退回旧 RT（旧 RT 已被上游消费，重放会吊销整条链）。
+	if a.ExpiresAt > 0 && disk.ExpiresAt > 0 && disk.ExpiresAt < a.ExpiresAt {
+		return false
+	}
 	a.AccessToken = disk.AccessToken
 	a.RefreshToken = disk.RefreshToken
 	if disk.ExpiresAt > 0 {
@@ -1584,7 +1628,7 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 	}
 
 	endpoint := c.chatBase(a) + "/v2/plugin/auth/token/refresh"
-	// 超时：国内版照官方每次尝试各自限时（刷新 8 秒、刷新后取账号 4 秒，换 IP 重发时重新
+	// 超时：国内版每次尝试各自限时（刷新 15 秒、刷新后取账号 8 秒，换 IP 重发时重新
 	// 计时，见 refreshTokenCall 与 refreshAccountCheck）；国际版官方没有设，整个刷新（含取
 	// 账号）仍以 refreshIOTimeout 兜底。
 	cn := !c.globalOn(a)
@@ -1622,18 +1666,18 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 	tr := newDaemonTrace()
 	tr.setRoot(req)
 
-	// 网络 I/O（锁外，国内版 8s / 国际版 30s 上限）。国内版失败时按地址层换 IP 重发。
+	// 网络 I/O（锁外，国内版 15s / 国际版 30s 上限）。国内版只在请求还没写出时换 IP 重发。
 	res := c.refreshTokenCall(req, cn)
 	data := res.data
 	if res.err != nil {
 		return res.err
 	}
 	var tok struct {
-		AccessToken  string  `json:"accessToken"`
-		RefreshToken string  `json:"refreshToken"`
-		ExpiresIn    int64   `json:"expiresIn"`
-		Domain       *string `json:"domain"`
-		TokenType    *string `json:"tokenType"`
+		AccessToken  string          `json:"accessToken"`
+		RefreshToken string          `json:"refreshToken"`
+		ExpiresIn    json.RawMessage `json:"expiresIn"`
+		Domain       *string         `json:"domain"`
+		TokenType    *string         `json:"tokenType"`
 	}
 	jsonData := data
 	// data 缺失（或为 null）时看顶层（官方 refresh 响应的兼容口径）。
@@ -1641,50 +1685,58 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 		jsonData = res.raw
 	}
 	if err := json.Unmarshal(jsonData, &tok); err != nil || tok.AccessToken == "" {
+		// 上游可能已经轮换：响应里只要带了新 refreshToken 就先落盘，再报失败。
+		c.persistRotatedRefreshToken(a, atBefore, rtSnapshot, tok.RefreshToken)
 		return fmt.Errorf("refresh_failed: no accessToken in response — re-login required")
 	}
 	if tok.AccessToken == atBefore {
+		c.persistRotatedRefreshToken(a, atBefore, rtSnapshot, tok.RefreshToken)
 		return fmt.Errorf("refresh_failed: refresh did not produce a new access token")
 	}
-	// 用新令牌取账号（官方 refreshSession 的第二步），通过了才写回。
+	// 第 2 段：第一步已换到新令牌，上游已经消费 rtSnapshot——立刻写回并原子落盘。
+	// 后续只读拉账号失败或身份漂移都不再把这次刷新判失败：丢掉已轮换的新 RT，下次重放旧 RT
+	// 会撞 12153 refresh token revoked，整条令牌链作废、只能重新扫码。
+	if !c.commitRefreshedTokens(a, atBefore, rtSnapshot, tok.AccessToken, tok.RefreshToken, parseRefreshExpiresIn(tok.ExpiresIn)) {
+		// 锁外期间另一刷新已完成并写回：新 token 已生效，本次结果不必再写。
+		return nil
+	}
+
+	// 第 3 段：用新令牌取账号（官方 refreshSession 的第二步）并合并账号资料。
 	checkAuth := auth.Auth{
 		AccessToken:        tok.AccessToken,
-		RefreshToken:       rtSnapshot,
+		RefreshToken:       tok.RefreshToken,
 		Domain:             hdrSnapshot.Domain,
 		UID:                hdrSnapshot.UID,
 		EnterpriseID:       hdrSnapshot.EnterpriseID,
 		DepartmentFullName: hdrSnapshot.DepartmentFullName,
 	}
+	if checkAuth.RefreshToken == "" {
+		checkAuth.RefreshToken = rtSnapshot // 响应没回新 RT 时仍用旧值构造头
+	}
 	if tok.Domain != nil && *tok.Domain != "" {
 		checkAuth.Domain = *tok.Domain
 	}
-	accounts, err := c.refreshAccountCheck(ctx, c.chatBase(a), c.globalOn(a), &checkAuth, tr)
+	accounts, err := c.refreshAccountCheckWithRetry(ctx, c.chatBase(a), c.globalOn(a), &checkAuth, tr)
 	if err != nil {
-		return err
+		log.Printf("WARN: [upstream] refresh acct=%s: 新令牌已保存，刷新后同步账号资料失败（忽略本次资料同步）: %v",
+			logfmt.Label(a.UID, a.Nickname), err)
+		return nil
 	}
 	// 官方 mergeCurrentAccountDetails 合并账号，normalizeAndAssertRefreshedAuthority 核对身份。
 	merged := mergeRefreshedAccount(&hdrSnapshot, matchRefreshedAccount(accounts, &hdrSnapshot))
-	if !refreshIdentityKept(&hdrSnapshot, merged, tok.TokenType, tok.Domain) {
-		return fmt.Errorf("refresh_failed: refresh changed authority context")
-	}
-
-	// 第 2 段（锁内）：校验快照一致后写回。
-	a.Lock()
-	defer a.Unlock()
-	// 写回守卫是 AND 语义：锁外期间另一刷新已完成 → 两 token 必同时变化（实测 R-D：
-	// refresh 响应 accessToken/refreshToken 总是一起 rotate，写回也同时写两个），AND
-	// 即「并发刷新已完成」判据；AND 与 OR 在真实形态下等价。唯 OR 会额外放弃的
-	// 「只有单 token 变化」（如手工只改 auth 文件一个字段）不构成放弃条件——本次
-	// 结果覆盖手工编辑。
-	if a.AccessToken != atBefore && a.RefreshToken != rtSnapshot {
-		// 锁外期间另一 goroutine 已完成刷新：新 token 已生效，本次结果不必再写
-		// （实测 R-E：服务端无 rotation 撤销，并发双刷新拿到的两个新 token 都有效，
-		// 后写覆盖先写二者等价可用；提前返回避免无意义覆盖与 ExpiresAt 抖动）。
+	if diffs := refreshIdentityDiff(&hdrSnapshot, merged, tok.TokenType, tok.Domain); len(diffs) > 0 {
+		// 身份变了不再是刷新失败：旧 RT 已被上游消费，丢新令牌等于作废整条链。
+		log.Printf("WARN: [upstream] refresh acct=%s: 刷新后身份字段变化（%s），保留新令牌、不覆盖本地身份资料",
+			logfmt.Label(a.UID, a.Nickname), strings.Join(diffs, ", "))
 		return nil
 	}
-	a.AccessToken = tok.AccessToken
-	if tok.RefreshToken != "" {
-		a.RefreshToken = tok.RefreshToken
+
+	// 第 4 段（锁内）：身份核对通过才写回登录域、令牌类型与账号资料（令牌已在第 2 段写回过）。
+	a.Lock()
+	defer a.Unlock()
+	if a.AccessToken != tok.AccessToken {
+		// 锁外期间另一刷新已完成并写回（令牌已被它更新），本次的账号资料不覆盖。
+		return nil
 	}
 	if tok.Domain != nil && *tok.Domain != "" {
 		a.Domain = *tok.Domain
@@ -1693,43 +1745,160 @@ func (c *Client) refreshTokenOnce(a *auth.Auth) error {
 		a.TokenType = tok.TokenType
 	}
 	merged.applyTo(a)
-	// preserveExpiry：响应缺 expiresIn 时保留旧过期时间，避免刷新风暴。
-	// 实测 R-D 响应恒带 expiresIn=5184000（60d）——缺省分支仅为防御，保留旧值
-	// 避免过期判定漂移。同理，超过 10 年的 expiresIn 按脏值处理保留旧值：
-	// 实测 JWT exp-iat 与 expiresIn 严格自洽（R-F），超量级值只会是上游脏数据，
-	// 照写会把 ExpiresAt 推到荒谬未来 → NeedsRefresh 永假 → token 永不刷新
-	// 反而真过期失效。
-	if tok.ExpiresIn > 0 && time.Duration(tok.ExpiresIn)*time.Second < refreshTokenExpiresInMax {
-		a.ExpiresAt = time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).Unix()
-	}
 	return nil
 }
 
-// refreshTokenCall 发刷新请求；国内版失败时按地址层换 IP 重发（规格 §5）。换 IP 只认
-// HTTP 408/502/503、没有 HTTP 状态的传输错误（含 DNS 失败），以及 200 但 accessToken
-// 不是非空字符串（data 缺失时看顶层）；请求头、请求体原样重发。不换入口。
+// parseRefreshExpiresIn 宽容解析 refresh 响应的 expiresIn（整数、浮点数或数字字符串）；
+// 缺失、null 或格式异常返回 0（触发 preserveExpiry 保留旧到期时间，绝不因非关键字段格式
+// 异常丢掉已经轮换的新令牌）。
+func parseRefreshExpiresIn(raw json.RawMessage) int64 {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return 0
+	}
+	var n int64
+	if json.Unmarshal(raw, &n) == nil {
+		return n
+	}
+	var f float64
+	if json.Unmarshal(raw, &f) == nil {
+		return int64(f)
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+// persistRotatedRefreshToken 在响应异常（缺新 accessToken 或与旧相同）但上游已下发新
+// refreshToken 时仍写回落盘：旧 RT 已被消费，留着它下次重放就是 12153 整链吊销。
+func (c *Client) persistRotatedRefreshToken(a *auth.Auth, atBefore, rtSnapshot, newRT string) {
+	if newRT == "" || newRT == rtSnapshot {
+		return
+	}
+	a.Lock()
+	if a.AccessToken != atBefore && a.RefreshToken != rtSnapshot {
+		a.Unlock() // 锁外期间另一刷新已完成，交给它写
+		return
+	}
+	a.RefreshToken = newRT
+	a.Unlock()
+	log.Printf("WARN: [upstream] refresh acct=%s: 响应异常但已返回新 refreshToken，保存新 RT 防止重放吊销",
+		logfmt.Label(a.UID, a.Nickname))
+	if a.FilePath != "" {
+		if serr := a.SaveAtomic(); serr != nil {
+			log.Printf("ERR: [upstream] refresh acct=%s: 保存轮换后 refreshToken 失败: %v", logfmt.Label(a.UID, a.Nickname), serr)
+		}
+	}
+}
+
+// commitRefreshedTokens 把第一步换回的令牌三元组写入 a 并立即原子落盘（设了 FilePath 时）。
+// 返回 false 表示锁外期间已有其他刷新写回更新的双令牌，本次结果不必再写。
+func (c *Client) commitRefreshedTokens(a *auth.Auth, atBefore, rtSnapshot, newAT, newRT string, expiresIn int64) bool {
+	a.Lock()
+	// 写回守卫是 AND 语义：锁外期间另一刷新已完成 → 两 token 必同时变化（实测 R-D：
+	// refresh 响应 accessToken/refreshToken 总是一起 rotate）。唯「只有单 token 变化」
+	// （如手工只改 auth 文件一个字段）不构成放弃条件——本次结果覆盖手工编辑。
+	if a.AccessToken != atBefore && a.RefreshToken != rtSnapshot {
+		a.Unlock()
+		return false
+	}
+	a.AccessToken = newAT
+	if newRT != "" {
+		a.RefreshToken = newRT
+	}
+	// preserveExpiry：响应缺 expiresIn 或超 10 年量级上限时保留旧值，防脏数据把
+	// ExpiresAt 推到荒谬未来 → NeedsRefresh 永假 → token 永不刷新反而真过期失效。
+	if expiresIn > 0 && time.Duration(expiresIn)*time.Second < refreshTokenExpiresInMax {
+		a.ExpiresAt = time.Now().Add(time.Duration(expiresIn) * time.Second).Unix()
+	}
+	a.Unlock()
+	if a.FilePath == "" {
+		return true
+	}
+	if serr := a.SaveAtomic(); serr != nil {
+		log.Printf("ERR: [upstream] refresh acct=%s: 新令牌写盘失败（重启后可能重放旧 refreshToken）: %v",
+			logfmt.Label(a.UID, a.Nickname), serr)
+		return true
+	}
+	c.markRefreshSaved(refreshKey(a), strings.TrimSpace(newAT))
+	return true
+}
+
+// refreshAccountCheckWithRetry 刷新后只读拉账号：遇瞬时 429/5xx/网络错误最多补打 1 次只读 GET，
+// 绝不重发 /token/refresh。
+func (c *Client) refreshAccountCheckWithRetry(ctx context.Context, base string, global bool, a *auth.Auth, tr daemonTrace) ([]refreshAccountJSON, error) {
+	accounts, err := c.refreshAccountCheck(ctx, base, global, a, tr)
+	if err == nil || !isTransientAccountCheckErr(err) || ctx.Err() != nil {
+		return accounts, err
+	}
+	return c.refreshAccountCheck(ctx, base, global, a, tr)
+}
+
+// isTransientAccountCheckErr 刷新后取账号的瞬时故障：429 软限流、5xx、没有 HTTP 状态的网络
+// 错误。12153 / 代理线路错误 / 调用方取消不算。
+func isTransientAccountCheckErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || IsRouteError(err) || isSessionDead(err) {
+		return false
+	}
+	var ue *Error
+	if errors.As(err, &ue) {
+		return ue.Kind == ErrSoftRate || ue.Kind == ErrServer
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+// refreshTokenCall 发刷新请求；国内版仅在请求尚未写出到上游连接（DNS / 拨号 / TLS 握手失败）
+// 时按地址层换 IP 重发。请求一旦写出，遇到 408/502/503、读超时或异常 200 都不重发——重放
+// 已被上游消费的一次性 refreshToken 会撞 12153、整条令牌链作废。不换入口。
 func (c *Client) refreshTokenCall(req *http.Request, allowAddr bool) jsonAttempt {
-	// 国内版每次尝试各自限时 refreshTimeoutCN（官方每次重发都是新请求，超时重新算）。
-	attempt := func(r *http.Request, rt http.RoundTripper) jsonAttempt {
+	// 国内版每次尝试各自限时 refreshTimeoutCN（换 IP 重发时重新计时）。
+	attempt := func(r *http.Request, rt http.RoundTripper) (jsonAttempt, bool) {
 		if allowAddr {
 			ctx, cancel := context.WithTimeout(r.Context(), refreshTimeoutCN)
 			defer cancel() // doJSONAttempt 读完响应体才返回
 			r = r.WithContext(ctx)
 		}
-		return c.doJSONAttempt(r, rt)
+		var getConn, gotConn, wrote atomic.Bool
+		trace := &httptrace.ClientTrace{
+			GetConn: func(string) {
+				// 自定义 DialTLSContext（uTLS）不触发 ConnectStart；连接池取到半死空闲连接、
+				// 零字节写出前内部重拨号时也要清掉上一轮残留的 gotConn。
+				getConn.Store(true)
+				gotConn.Store(false)
+			},
+			GotConn:      func(httptrace.GotConnInfo) { gotConn.Store(true) },
+			WroteRequest: func(info httptrace.WroteRequestInfo) { wrote.Store(info.Err == nil) },
+		}
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
+		res := c.doJSONAttempt(r, rt)
+		preSend := res.err != nil && res.status == 0 &&
+			!errors.Is(res.err, context.Canceled) && !IsRouteError(res.err) && !isProxyDialError(res.err) &&
+			!wrote.Load() && ((getConn.Load() && !gotConn.Load()) || isPreSendNetError(res.err))
+		return res, preSend
 	}
-	res := attempt(req, nil)
+	res, preSend := attempt(req, nil)
 	if !allowAddr {
+		if preSend {
+			res.err = &preSendRefreshError{err: res.err}
+		}
 		return res
 	}
 	host := req.URL.Hostname()
 	if !c.addrLayerOn() || !failoverTrustedHost(host) {
+		if preSend {
+			res.err = &preSendRefreshError{err: res.err}
+		}
 		return res
 	}
 	var slot *addrSlot
 	pinned := ""
 	for {
-		if !refreshAttemptRetryable(res) {
+		if !preSend {
 			if pinned != "" && res.err == nil {
 				c.noteAddrSuccess(host, pinned)
 			}
@@ -1737,53 +1906,18 @@ func (c *Client) refreshTokenCall(req *http.Request, allowAddr bool) jsonAttempt
 		}
 		next := c.nextAddrSlot(req.Context(), slot, host)
 		if next == nil {
+			res.err = &preSendRefreshError{err: res.err}
 			return res
 		}
 		slot = next
 		pinned = slot.current()
 		retryReq, err := retryRequest(req)
 		if err != nil {
+			res.err = &preSendRefreshError{err: res.err}
 			return res
 		}
-		res = attempt(retryReq, c.PinIP(pinned))
+		res, preSend = attempt(retryReq, c.PinIP(pinned))
 	}
-}
-
-// refreshAttemptRetryable 报告这次刷新失败是否换 IP。
-func refreshAttemptRetryable(res jsonAttempt) bool {
-	if res.err == nil {
-		return refreshAccessToken(res.data, res.raw) == ""
-	}
-	if res.parseFailed {
-		// 200 但不是合法信封：data 不是非空字符串，按「可重试的无效响应」处理。
-		return true
-	}
-	var ue *Error
-	if errors.As(res.err, &ue) {
-		switch ue.Status {
-		case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable:
-			return true
-		}
-		return false
-	}
-	// 没有 HTTP 状态的传输错误（含 DNS 失败与超时）；调用方取消、号的线路问题（route.go）不算。
-	return res.status == 0 && !errors.Is(res.err, context.Canceled) && !IsRouteError(res.err)
-}
-
-// refreshAccessToken 取响应里的 accessToken：data.accessToken；data 缺失（或为 null）
-// 时看顶层。
-func refreshAccessToken(data, raw []byte) string {
-	src := data
-	if len(bytes.TrimSpace(data)) == 0 || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		src = raw
-	}
-	var tok struct {
-		AccessToken string `json:"accessToken"`
-	}
-	if err := json.Unmarshal(src, &tok); err != nil {
-		return ""
-	}
-	return tok.AccessToken
 }
 
 // retryRequest 复制一个请求用于重发：请求头原样（含同一个 X-Request-ID），请求体
@@ -1809,7 +1943,7 @@ func retryRequest(req *http.Request) (*http.Request, error) {
 // matchRefreshedAccount 挑（见 refresh_identity.go）。
 func (c *Client) refreshAccountCheck(ctx context.Context, base string, global bool, a *auth.Auth, tr daemonTrace) ([]refreshAccountJSON, error) {
 	if !global {
-		// 国内版刷新后取账号按官方 4 秒（只在原 ctx 期限更长时下调）。
+		// 国内版刷新后取账号限时 refreshAccountTimeout（8 秒；只在原 ctx 期限更长时下调）。
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, refreshAccountTimeout)
 		defer cancel()

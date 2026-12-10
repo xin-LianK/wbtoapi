@@ -6,8 +6,8 @@
 
 | 项 | 国内版 | 国际版 |
 |---|---|---|
-| 桌面端安装包 | WorkBuddy 5.12.3（Windows 包，本机安装目录） | WorkBuddy AI 5.11.7.44923190（macOS arm64） |
-| 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.181.0（OpenAI SDK 7.39.0） | 2.176.0（OpenAI SDK 6.25.0） |
+| 桌面端安装包 | WorkBuddy 5.12.3（Windows 包，本机安装目录） | WorkBuddy AI 5.12.3.45607466（macOS arm64） |
+| 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.181.0（OpenAI SDK 7.39.0） | 2.181.0（OpenAI SDK 6.25.0，分块未重抽，未确认） |
 | `applicationName`（product.json） | `WorkBuddy` | `workbuddy-ai` |
 
 2026-10-20 从官网下载两个安装包（当时国内版是 5.8.3、国际版是 5.8.4），只解包阅读，没有运行；国内版 5.9.3（2026-10-28）、国际版 5.9.4（2026-10-31）出来后照同样的做法重新对过，见[与桌面端 5.9.3 的对照](#与桌面端-593-的对照)和[与国际版桌面端 5.9.4 的对照](#与国际版桌面端-594-的对照)；国内版 5.11.3 是 11-16 从本机安装目录读的，见[与桌面端 5.11.3 的对照](#与桌面端-5113-的对照)；国内版 5.12.3 是 12-06 读的，见[与国内版桌面端 5.12.3 的对照](#与国内版桌面端-5123-的对照)。要看的文件有三处：
@@ -149,6 +149,8 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 - Electron 仍是 `37.10.3`（安装目录 `version` 文件为 `37.10.3-43`），Node 仍按 `v22.21.1` 发，`X-Stainless-Timeout: 1200` 与 `Retry-Count: 0` 未变。
 - 静态形态对比（30 个头、107 个端点、122 个事件码、结构锚点 5/5）与 5.11.3 相比头层零漂移，只有新增端点 `/v2/user-asset/wb-plugin/get-list`、`/v3/user-asset`、`/v3/user-asset/actions` 与新增事件 `loop_jev_dismissed`；这些都是资产与插件相关，网关不代理。
 - 未确认：CLI 7.x 是否改动对话请求体（例如流式 usage 的默认项），只核了头名集合与 SDK 版本，没有跑真实账号核对请求体。
+
+国际版同版 `5.12.3.45607466`（`download.codebuddy.ai` 的 macOS arm64 稳定包，12-03 构建）本机没有安装，取值来自上游监控仓库 12-04 的静态解包记录（未单独重抽 Electron Framework 与 OpenAI SDK 分块）：桌面端 `5.12.3`、内置 CLI `2.181.0`、`commit` `0c00400aa0ad242b3dee2db21d6260361b230804`、`date` `2026-12-03T12:55:21.374Z`（`1796302521374`），`applicationName` 仍是 `workbuddy-ai`；头名集合与 5.11.7 相比未删除网关在用项。网关的 `defaultClientVersionGlobal` / `defaultCliVersionGlobal` / `desktopCommitGlobal` / `desktopReleaseDateGlobal` 跟着换，`X-Stainless-Package-Version` 仍发 `6.25.0`（未确认，等实际重抽国际包再核）。
 
 ## 几类请求
 
@@ -308,11 +310,11 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 1. `POST /v2/plugin/auth/token/refresh`，请求体 `{}`，头是请求框架的公共头加 `X-Domain`、`X-Refresh-Token`、`X-Auth-Refresh-Source: plugin` 和根 span 的链路头（见[登录](#登录)）；
 2. 用新令牌取账号：国内版 `GET /v2/plugin/account`（`fetchCurrentAccount`），国际版 `GET /v2/plugin/accounts`（`getAccountSnapshot`），带同一条链路；
 3. 取到的账号照 `mergeCurrentAccountDetails` 合并进本地账号：在 uid 相同的账号里，先挑类型和企业 id 都相同的恰好一个，再挑企业 id 相同的恰好一个（本地有企业 id 时），再挑 `lastLogin` 为真、个人版与否和本地一样的恰好一个（本地没有企业 id 时）；挑出的账号的字段盖到本地，uid 和类型保留本地的。挑不出来就保留本地账号，照常用新令牌。
-4. 刷新失败、新访问令牌和旧的一样、取不到账号（国内版 `data` 为空、国际版列表为空），或者身份变了，都算刷新失败，新令牌不保存。身份按 `getAuthenticationAuthorityKey` 比：uid、账号类型、企业 id、`oneidAccountId`、部门全名、`idp`、令牌的 `tokenType` 和登录域，缺这个键和空串算不同的值；本地有 `idp` 而合并后为空时沿用本地的（`normalizeAndAssertRefreshedAuthority`）。
+4. 一次性轮换与防重放（偏离官方，为避免整条令牌链作废）：官方在刷新失败、新访问令牌和旧的一样、取不到账号（国内版 `data` 为空、国际版列表为空）或身份变了时不保存新令牌。但上游 `idsvc` 实际对 `refreshToken` 做一次性轮换与重放吊销（旧 RT 再用一次即回 `12153: invalid_grant: refresh token revoked` 并作废整条链）。所以网关在第一步 `POST /v2/plugin/auth/token/refresh` 一返回新令牌就**立即写回内存并原子落盘**，不再因第二步只读拉账号超时/失败，或身份字段漂移（`getAuthenticationAuthorityKey` 差异）而丢弃已轮换的新 RT；身份漂移改为 WARN 记录变化字段、不覆盖本地身份资料（登录域、`tokenType`、账号类型、部门、`idp` 都保留本地的）。第二步只读 GET 遇 429/5xx/网络错误最多补打 1 次；刷新请求本身只在发包前失败（DNS/拨号/TLS 未写出）时换 IP 重发，国内版单次刷新超时 15 秒、刷新后取账号 8 秒，请求写出后的 5xx/超时绝不重放旧 RT。响应异常（缺 `accessToken` 或与旧相同）但带了新 `refreshToken` 时同样先保存新 RT 再报失败。
 
-同一时刻只放一个刷新出去：官方 `AuthenticationManager.scheduleRefreshSession` 发现已有刷新在途就等它的结果（日志 `[AuthRefresh] joined: reason=in-flight`）。网关按账号做同样的合并：对话前临近过期的刷新、保活、签到工具同时刷同一个号时，只有第一个真正发请求，其余的等它的结果（照上游 linguo2625469 `3c4eb88`）。上游 #215 报告刷新令牌用过一次再用会回 12153、整条令牌链作废；本仓库早先实测并发两次刷新都成功，没复现，未确认。另外，刷新回 12153 时网关会重读一次凭证文件：文件里的刷新令牌已经被别的进程（例如同时跑的签到工具）换过，就用文件里的令牌再刷一次。
+同一时刻只放一个刷新出去：官方 `AuthenticationManager.scheduleRefreshSession` 发现已有刷新在途就等它的结果（日志 `[AuthRefresh] joined: reason=in-flight`）。网关按账号做同样的合并：对话前临近过期的刷新、保活、签到工具同时刷同一个号时，只有第一个真正发请求，其余的等它的结果（照上游 linguo2625469 `3c4eb88`）。上游 #215 报告刷新令牌用过一次再用会回 12153、整条令牌链作废；2026-12 上游已确认 `idsvc` 执行一次性轮换与重放吊销。另外，刷新回 12153 时网关会重读一次凭证文件：文件里的刷新令牌已经被别的进程（例如同时跑的签到工具）换过，就用文件里的令牌再刷一次。
 
-网关从 1.1.2 起把这些字段原样存进凭证文件（账号的 `type`、`oneidAccountId`、`idp`、`departmentFullName`，令牌的 `tokenType`），登录时写，刷新后更新，照上面的规则挑账号、比对身份。1.1.2 以前的凭证文件没有账号类型（账号接口每次都返回 `type`，有没有它就能分出新旧文件），这种文件第一次刷新时挑账号不看类型、只补字段不比对，之后就照官方比对。身份变了时官方要求重新登录；网关和别的刷新失败一样记一次失败，旧访问令牌照用到过期。1.1.2 以前国内版取到的 uid 对不上算刷新失败，官方不算。
+网关从 1.1.2 起把这些字段原样存进凭证文件（账号的 `type`、`oneidAccountId`、`idp`、`departmentFullName`，令牌的 `tokenType`），登录时写，刷新后更新，照上面的规则挑账号、比对身份。1.1.2 以前的凭证文件没有账号类型（账号接口每次都返回 `type`，有没有它就能分出新旧文件），这种文件第一次刷新时挑账号不看类型、只补字段不比对，之后就照官方比对。身份变了时官方要求重新登录；网关只记 WARN 并保留已轮换的新令牌与本地身份资料，账号照常用（避免丢 RT 后整链作废）。1.1.2 以前国内版取到的 uid 对不上算刷新失败，官方不算。
 
 到期时间：官方按 `calculateExpiresAt` 用 `Date.now() + 1000 × expiresIn` 算，存的是毫秒；网关的凭证文件存秒。网关从 1.5.1 起读凭证时两种都认，大于 10¹¹ 的按毫秒换成秒；第三方（cockpit 格式）导入同样按此规则归一化，缺省或非正的 `expires_at` 保持 `0` 交由首次请求或保活刷新补齐真实到期时间，不再伪造未来到期时刻。此外，出站请求（对话、联网搜索、积分与签到、上报、模型目录）若收到非 `12153` 的 HTTP 401（如 APISIX 网关拦截提前失效的 `accessToken` 返回 401 HTML），而账号持有 `refreshToken`，网关会照官方 OpenAI SDK auth retry 与请求框架 `AuthRefreshHttpInterceptor` 按需单飞刷新一次、原子落盘并原位重发一次；若刷新接口返回 `12153`（如 `refresh token revoked` 或 `Offline user session not found`），则直接透出 `12153` 供禁用计数与排障。
 
@@ -366,7 +368,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 其他请求：
 
 - 拉模型目录 `/v3/config`：5 秒总预算内依次试主入口、备用入口、备用 IP；408、502、503、传输错误，或者 200 但目录不能用（官方 `isPersistableProductConfiguration`）时换下一个，504 不换。剩余预算不到 250 毫秒就不再试，但上一步是超时或目录不能用时，下一步另给 3 秒。
-- 登录和刷新令牌不换入口（`loginPreselect: false`）。发起授权和刷新令牌在 408、502、503、传输错误，或者 2xx 但内容无效时，依次换 HTTPDNS 地址重发；轮询和取账号不换。每次尝试单独计时：发起授权、刷新令牌 8 秒，轮询、取账号 4 秒。
+- 登录和刷新令牌不换入口（`loginPreselect: false`）。发起授权在 408、502、503、传输错误，或者 2xx 但内容无效时，依次换 HTTPDNS 地址重发；刷新令牌因上游执行一次性轮换，**只在发包前传输失败（DNS / 拨号 / TLS 握手没有写出请求）时才换地址重发**（每次尝试 15 秒），请求已发出后的 408/502/503/超时不再重放旧 RT；轮询和取账号不换。每次尝试单独计时：发起授权 8 秒，轮询、取账号 4 秒，刷新后取账号 8 秒。
 
 HTTPDNS 用腾讯云的服务，照官方的做法：
 

@@ -5,11 +5,10 @@
 package upstream
 
 // department_test.go 企业号的部门全名：登录取账号时读进来、刷新后照官方 mergeCurrentAccountDetails
-// 合并、部门全名变了算刷新失败；有值时桌面端请求带 X-Department-Info、上报事件带 enterprise。
+// 合并、部门全名变了只记 WARN 并保留新令牌；有值时桌面端请求带 X-Department-Info、上报事件带 enterprise。
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
@@ -145,39 +144,40 @@ func refreshIdentityAuth(ent, dept string) *auth.Auth {
 
 // TestRefreshIdentityCheck 本地凭证有账号类型时照官方 normalizeAndAssertRefreshedAuthority 核对：
 // type、oneidAccountId、departmentFullName、idp 与令牌的 tokenType、domain 有一项变了（含有这个键
-// 变成没有）就当刷新失败、不写回新令牌；本地有 idp 而合并后为空时沿用本地的，不算变。
+// 变成没有）就记 WARN、保留新令牌但不覆盖本地身份资料（上游对 refreshToken 一次性轮换，丢掉已经
+// 换回的新 RT 会让整条链作废）；本地有 idp 而合并后为空时沿用本地的，不算变。
 func TestRefreshIdentityCheck(t *testing.T) {
 	const tokOK = `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","expiresIn":2592000,"domain":"dom.example","tokenType":"bearer"}}`
 	personal := `{"code":0,"data":{"uid":"u-1","type":"personal","idp":"","oneidAccountId":"","nickname":"新名","lastLogin":true}}`
 	for _, tc := range []struct {
 		name, tokBody, acctBody string
 		ent, dept, idp          string
-		wantErr                 bool
+		wantDrift               bool
 		wantNick                string
 	}{
 		{name: "个人号身份没变", tokBody: tokOK, acctBody: personal, wantNick: "新名"},
 		{name: "企业号身份没变", tokBody: tokOK, ent: "e1", dept: "研发部",
 			acctBody: `{"code":0,"data":{"uid":"u-1","type":"enterprise","enterpriseId":"e1","departmentFullName":"研发部","idp":"","oneidAccountId":""}}`, wantNick: "旧名"},
-		{name: "部门全名变了", tokBody: tokOK, ent: "e1", dept: "研发部", wantErr: true,
+		{name: "部门全名变了", tokBody: tokOK, ent: "e1", dept: "研发部", wantDrift: true,
 			acctBody: `{"code":0,"data":{"uid":"u-1","type":"enterprise","enterpriseId":"e1","departmentFullName":"市场部","idp":"","oneidAccountId":""}}`},
 		{name: "响应里没有部门全名沿用本地", tokBody: tokOK, ent: "e1", dept: "研发部",
 			acctBody: `{"code":0,"data":{"uid":"u-1","type":"enterprise","enterpriseId":"e1","idp":"","oneidAccountId":""}}`, wantNick: "旧名"},
-		{name: "个人号多出部门全名", tokBody: tokOK, wantErr: true,
+		{name: "个人号多出部门全名", tokBody: tokOK, wantDrift: true,
 			acctBody: `{"code":0,"data":{"uid":"u-1","type":"personal","idp":"","oneidAccountId":"","departmentFullName":""}}`},
-		{name: "oneidAccountId 变了", tokBody: tokOK, wantErr: true,
+		{name: "oneidAccountId 变了", tokBody: tokOK, wantDrift: true,
 			acctBody: `{"code":0,"data":{"uid":"u-1","type":"personal","idp":"","oneidAccountId":"oid-1"}}`},
-		{name: "idp 变了", tokBody: tokOK, wantErr: true,
+		{name: "idp 变了", tokBody: tokOK, wantDrift: true,
 			acctBody: `{"code":0,"data":{"uid":"u-1","type":"personal","idp":"wechat","oneidAccountId":""}}`},
 		{name: "idp 变空沿用本地", tokBody: tokOK, idp: "wechat", wantNick: "旧名",
 			acctBody: `{"code":0,"data":{"uid":"u-1","type":"personal","idp":"","oneidAccountId":""}}`},
 		{name: "tokenType 变了", tokBody: `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","domain":"dom.example","tokenType":"mac"}}`,
-			acctBody: personal, wantErr: true},
+			acctBody: personal, wantDrift: true},
 		{name: "响应没有 tokenType", tokBody: `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","domain":"dom.example"}}`,
-			acctBody: personal, wantErr: true},
+			acctBody: personal, wantDrift: true},
 		{name: "登录域变了", tokBody: `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","domain":"other.example","tokenType":"bearer"}}`,
-			acctBody: personal, wantErr: true},
+			acctBody: personal, wantDrift: true},
 		{name: "响应没有登录域", tokBody: `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","tokenType":"bearer"}}`,
-			acctBody: personal, wantErr: true},
+			acctBody: personal, wantDrift: true},
 		{name: "类型对不上就不合并", tokBody: tokOK, wantNick: "旧名",
 			acctBody: `{"code":0,"data":{"uid":"u-1","type":"ultimate","idp":"x","oneidAccountId":"y","nickname":"别处"}}`},
 	} {
@@ -191,17 +191,26 @@ func TestRefreshIdentityCheck(t *testing.T) {
 				a.IDP = &idp
 			}
 			err := refreshTestClient(f).RefreshToken(a)
-			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "changed authority context") {
-					t.Fatalf("err = %v，应为身份变了", err)
+			if err != nil {
+				t.Fatalf("资料同步失败或身份漂移都不该报错（只记 WARN）: %v", err)
+			}
+			if a.AccessToken != "at-new" || a.RefreshToken != "rt-new" {
+				t.Fatalf("新令牌必须写回（旧 RT 已被上游消费）: %s / %s", a.AccessToken, a.RefreshToken)
+			}
+			if tc.wantDrift {
+				if a.Nickname != "旧名" {
+					t.Errorf("身份漂移时不该覆盖昵称: %q", a.Nickname)
 				}
-				if a.AccessToken != "at-old" || a.RefreshToken != "rt-old" {
-					t.Errorf("失败时不应写回令牌: %s / %s", a.AccessToken, a.RefreshToken)
+				if a.Domain != "dom.example" || derefStr(a.TokenType) != "bearer" {
+					t.Errorf("身份漂移时不该覆盖登录域/令牌类型: %q / %q", a.Domain, derefStr(a.TokenType))
+				}
+				if tc.dept != "" && a.DepartmentFullName != tc.dept {
+					t.Errorf("身份漂移时不该覆盖部门: %q", a.DepartmentFullName)
+				}
+				if tc.idp != "" && derefStr(a.IDP) != tc.idp {
+					t.Errorf("身份漂移时不该覆盖 idp: %q", derefStr(a.IDP))
 				}
 				return
-			}
-			if err != nil || a.AccessToken != "at-new" {
-				t.Fatalf("刷新应成功并写回: %v %s", err, a.AccessToken)
 			}
 			if a.Nickname != tc.wantNick {
 				t.Errorf("昵称 = %q，应为 %q", a.Nickname, tc.wantNick)

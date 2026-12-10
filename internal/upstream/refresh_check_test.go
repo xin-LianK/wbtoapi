@@ -87,37 +87,45 @@ func TestRefreshOfficialShape(t *testing.T) {
 	}
 }
 
-// TestRefreshAccountCheckFailures 刷新后取不到账号时不写回新令牌，错误带 refresh_failed。
+// TestRefreshAccountCheckFailures 刷新后取不到账号：新令牌已经换到，必须写回（上游一次性轮换，
+// 丢掉新 RT 会让下次重放旧 RT 撞 12153），错误只记日志；瞬时故障（5xx/429/网络）补打 1 次只读 GET，
+// 12153 与内容异常不重试。
 func TestRefreshAccountCheckFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, acctPath, acctBody string
 		status                   int
 		global                   bool
-		want                     string
+		wantFetch                int
 	}{
-		{"国内版 data 为空", "/v2/plugin/account", `{"code":0,"data":null}`, 200, false, "no account after refresh"},
-		{"国际版列表为空", "/v2/plugin/accounts", `{"code":0,"data":{"accounts":[]}}`, 200, true, "account list is empty"},
-		{"取账号 HTTP 失败", "/v2/plugin/account", `{"code":500,"msg":"boom"}`, 500, false, "fetch account after refresh"},
-		{"取账号业务码非 0", "/v2/plugin/account", `{"code":12153,"msg":"session dead"}`, 200, false, "fetch account after refresh"},
-		{"取账号响应不是对象", "/v2/plugin/account", `{"code":0,"data":[1]}`, 200, false, "parse account after refresh"},
+		{"国内版 data 为空", "/v2/plugin/account", `{"code":0,"data":null}`, 200, false, 1},
+		{"国际版列表为空", "/v2/plugin/accounts", `{"code":0,"data":{"accounts":[]}}`, 200, true, 1},
+		{"取账号 HTTP 失败", "/v2/plugin/account", `{"code":500,"msg":"boom"}`, 500, false, 2},
+		{"取账号业务码非 0", "/v2/plugin/account", `{"code":12153,"msg":"session dead"}`, 200, false, 1},
+		{"取账号响应不是对象", "/v2/plugin/account", `{"code":0,"data":[1]}`, 200, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpFake(t)
 			f.on(http.MethodPost, refreshTestPath, 200, refreshTestNew)
 			f.on(http.MethodGet, tc.acctPath, tc.status, tc.acctBody)
 			a := refreshTestAuth(tc.global)
-			err := refreshTestClient(f).RefreshToken(a)
-			if err == nil || !strings.Contains(err.Error(), "refresh_failed") || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v，应含 refresh_failed 与 %q", err, tc.want)
+			if err := refreshTestClient(f).RefreshToken(a); err != nil {
+				t.Fatalf("取账号失败不该让刷新失败: %v", err)
 			}
-			if a.AccessToken != "at-old" || a.RefreshToken != "rt-old" || a.ExpiresAt != 1 {
-				t.Fatalf("核对失败不应写回: %s / %s / %d", a.AccessToken, a.RefreshToken, a.ExpiresAt)
+			if a.AccessToken != "at-new" || a.RefreshToken != "rt-new" || a.ExpiresAt == 1 {
+				t.Fatalf("新令牌必须写回: %s / %s / %d", a.AccessToken, a.RefreshToken, a.ExpiresAt)
+			}
+			if n := f.count(http.MethodGet, tc.acctPath); n != tc.wantFetch {
+				t.Errorf("取账号次数 = %d，应为 %d", n, tc.wantFetch)
+			}
+			if n := f.count(http.MethodPost, refreshTestPath); n != 1 {
+				t.Errorf("刷新请求 = %d 次，绝不重发", n)
 			}
 		})
 	}
 }
 
-// TestRefreshSameTokenFails 刷新回来的 accessToken 和旧的一样：官方当刷新失败，不去取账号。
+// TestRefreshSameTokenFails 刷新回来的 accessToken 和旧的一样：官方当刷新失败，不去取账号；
+// 但响应里的新 refreshToken 说明上游已轮换，必须保存，否则下次重放旧 RT 会吊销整条链。
 func TestRefreshSameTokenFails(t *testing.T) {
 	f := newUpFake(t)
 	f.on(http.MethodPost, refreshTestPath, 200, `{"code":0,"data":{"accessToken":"at-old","refreshToken":"rt-new"}}`)
@@ -129,8 +137,8 @@ func TestRefreshSameTokenFails(t *testing.T) {
 	if n := len(f.seen()); n != 1 {
 		t.Errorf("令牌没换就不该取账号，实际 %d 个请求", n)
 	}
-	if a.RefreshToken != "rt-old" {
-		t.Errorf("不应写回: %s", a.RefreshToken)
+	if a.RefreshToken != "rt-new" || a.AccessToken != "at-old" {
+		t.Errorf("应保存轮换后的 RT、保留旧 AT: %s / %s", a.AccessToken, a.RefreshToken)
 	}
 }
 

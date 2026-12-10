@@ -126,12 +126,15 @@ func mergeRefreshedAccount(old *auth.Auth, hit *refreshAccountJSON) mergedAccoun
 	return m
 }
 
-// refreshIdentityKept 官方 normalizeAndAssertRefreshedAuthority：刷新前（old）与合并后（m 加新令牌的
-// tokenType、domain）的身份一致时为真。uid、enterpriseId 合并时不会变，不比。本地没有账号
-// 类型时不比对，恒为真（见文件头）。本地登录域为空按没有这个键算。
-func refreshIdentityKept(old *auth.Auth, m mergedAccount, tokenType, domain *string) bool {
+// refreshIdentityDiff 官方 normalizeAndAssertRefreshedAuthority：刷新前（old）与合并后（m 加新令牌的
+// tokenType、domain）逐项比对身份，返回变化的字段名（空 = 身份没变）。uid、enterpriseId 合并时不会
+// 变，不比。本地没有账号类型时不比对（见文件头）。本地登录域为空按没有这个键算。
+//
+// 变化的处理与本仓库 1.18 之前不同：不再把这次刷新判失败（上游对 refreshToken 一次性轮换，丢弃
+// 已换回的新令牌会让下次重放旧 RT 撞 12153），调用方只记 WARN 并保留本地身份资料。
+func refreshIdentityDiff(old *auth.Auth, m mergedAccount, tokenType, domain *string) []string {
 	if old.AccountType == nil {
-		return true
+		return nil
 	}
 	var oldDept, oldDomain *string
 	if old.DepartmentSet || old.DepartmentFullName != "" {
@@ -142,20 +145,24 @@ func refreshIdentityKept(old *auth.Auth, m mergedAccount, tokenType, domain *str
 		d := old.Domain
 		oldDomain = &d
 	}
-	pairs := [][2]*string{
-		{old.AccountType, m.accountType},
-		{old.OneIDAccountID, m.oneIDAccountID},
-		{oldDept, m.department},
-		{old.IDP, m.idp},
-		{old.TokenType, tokenType},
-		{oldDomain, domain},
+	fields := []struct {
+		name     string
+		old, new *string
+	}{
+		{"type", old.AccountType, m.accountType},
+		{"oneidAccountId", old.OneIDAccountID, m.oneIDAccountID},
+		{"departmentFullName", oldDept, m.department},
+		{"idp", old.IDP, m.idp},
+		{"tokenType", old.TokenType, tokenType},
+		{"domain", oldDomain, domain},
 	}
-	for _, p := range pairs {
-		if (p[0] == nil) != (p[1] == nil) || (p[0] != nil && *p[0] != *p[1]) {
-			return false
+	var diffs []string
+	for _, f := range fields {
+		if (f.old == nil) != (f.new == nil) || (f.old != nil && *f.old != *f.new) {
+			diffs = append(diffs, f.name)
 		}
 	}
-	return true
+	return diffs
 }
 
 // applyTo 把合并结果写回凭证。调用方持有 a 的锁；值没变的不写（昵称有不加锁的读取方，同

@@ -11,6 +11,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -193,17 +194,12 @@ func TestLoginFailoverNoRetryRequests(t *testing.T) {
 	})
 }
 
-// TestRefreshFailoverNoAccessToken 国内版 refresh 200 但缺 accessToken：钉 IP 重发成功。
-func TestRefreshFailoverNoAccessToken(t *testing.T) {
+// TestRefreshNoAccessTokenKeepsRotatedRT 国内版 refresh 200 但缺 accessToken：不重发（请求已写出），
+// 但响应里的新 refreshToken 说明上游已轮换，必须保存，否则下次重放旧 RT 会吊销整条链。
+func TestRefreshNoAccessTokenKeepsRotatedRT(t *testing.T) {
 	f := &loginFoFake{handler: func(path string, pinned bool, _ *http.Request) (*http.Response, error) {
-		switch path {
-		case loginFoRefreshPath:
-			if !pinned {
-				return jsonResp(http.StatusOK, `{"code":0,"data":{"refreshToken":"rt2"}}`), nil
-			}
-			return jsonResp(http.StatusOK, loginFoRefreshBody), nil
-		case loginFoAccountPath:
-			return jsonResp(http.StatusOK, loginFoAccountBody), nil
+		if path == loginFoRefreshPath {
+			return jsonResp(http.StatusOK, `{"code":0,"data":{"refreshToken":"rt2"}}`), nil
 		}
 		t.Errorf("意外请求 %s", path)
 		return jsonResp(http.StatusNotFound, `{}`), nil
@@ -211,23 +207,20 @@ func TestRefreshFailoverNoAccessToken(t *testing.T) {
 	c := loginFoClient(f)
 	c.ChatBaseCN = cnProductEndpoint
 	a := &auth.Auth{UID: "u-1", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 111}
-	if err := c.RefreshToken(a); err != nil {
-		t.Fatalf("RefreshToken: %v", err)
+	err := c.RefreshToken(a)
+	if err == nil || !strings.Contains(err.Error(), "no accessToken") {
+		t.Fatalf("err = %v，应报 no accessToken", err)
 	}
-	if a.AccessToken != "new-at" || a.RefreshToken != "new-rt" {
-		t.Fatalf("写回 = %+v", a)
+	if a.AccessToken != "at0" || a.RefreshToken != "rt2" || a.ExpiresAt != 111 {
+		t.Fatalf("应保留旧 AT/到期时间、保存轮换后的 RT: %+v", a)
 	}
-	reqs := f.seen()
-	if len(reqs) != 3 {
-		t.Fatalf("请求 = %+v，应为 refresh、钉 IP refresh、账号核对", reqs)
-	}
-	if reqs[0].pinned || !reqs[1].pinned || reqs[2].pinned {
-		t.Errorf("pinned = %v/%v/%v，应为不钉、钉、不钉", reqs[0].pinned, reqs[1].pinned, reqs[2].pinned)
+	if reqs := f.seen(); len(reqs) != 1 || reqs[0].pinned {
+		t.Fatalf("请求 = %+v，不应钉 IP 重发，也不该取账号", reqs)
 	}
 }
 
 // TestLoginFailoverTimeouts 国内版超时：auth/state 8 秒、轮询 4 秒、取账号 4 秒、
-// refresh 8 秒、刷新后账号核对 4 秒（读请求 ctx 的 deadline）。
+// refresh 15 秒、刷新后账号核对 8 秒（读请求 ctx 的 deadline）。
 func TestLoginFailoverTimeouts(t *testing.T) {
 	f := &loginFoFake{handler: func(path string, _ bool, _ *http.Request) (*http.Response, error) {
 		switch path {
@@ -291,35 +284,33 @@ func TestLoginFailoverTimeouts(t *testing.T) {
 	checkDeadline("auth/state", state, 8*time.Second)
 	checkDeadline("轮询令牌", token, 4*time.Second)
 	checkDeadline("取账号", account, 4*time.Second)
-	checkDeadline("refresh", refresh, 8*time.Second)
+	checkDeadline("refresh", refresh, 15*time.Second)
 	if !seenCheck {
 		t.Fatal("刷新后应做一次账号核对")
 	}
-	checkDeadline("刷新后账号核对", check, 4*time.Second)
+	checkDeadline("刷新后账号核对", check, 8*time.Second)
 }
 
-// 国内版 refresh 502：钉 IP 重发（换 IP 条件与 auth/state 相同）。
-func TestRefreshFailoverRetryOn503(t *testing.T) {
+// 国内版 refresh 503：请求已经写出，绝不换 IP 重发（重放旧 RT 会吊销整条令牌链）。
+func TestRefreshNoRetryAfter503(t *testing.T) {
 	f := &loginFoFake{handler: func(path string, pinned bool, _ *http.Request) (*http.Response, error) {
-		switch path {
-		case loginFoRefreshPath:
-			if !pinned {
-				return jsonResp(http.StatusServiceUnavailable, `{"code":503}`), nil
-			}
-			return jsonResp(http.StatusOK, loginFoRefreshBody), nil
-		case loginFoAccountPath:
-			return jsonResp(http.StatusOK, loginFoAccountBody), nil
+		if path == loginFoRefreshPath {
+			return jsonResp(http.StatusServiceUnavailable, `{"code":503}`), nil
 		}
+		t.Errorf("意外请求 %s", path)
 		return jsonResp(http.StatusNotFound, `{}`), nil
 	}}
 	c := loginFoClient(f)
 	c.ChatBaseCN = cnProductEndpoint
 	a := &auth.Auth{UID: "u-1", AccessToken: "at0", RefreshToken: "rt0", ExpiresAt: 111}
-	if err := c.RefreshToken(a); err != nil {
-		t.Fatalf("RefreshToken: %v", err)
+	if err := c.RefreshToken(a); err == nil {
+		t.Fatal("503 应报错")
 	}
 	reqs := f.seen()
-	if len(reqs) < 2 || reqs[0].pinned || !reqs[1].pinned {
-		t.Fatalf("请求 = %+v，应为 refresh 503 后钉 IP 重发", reqs)
+	if len(reqs) != 1 || reqs[0].pinned {
+		t.Fatalf("请求 = %+v，应只发一次、不钉 IP", reqs)
+	}
+	if a.RefreshToken != "rt0" {
+		t.Errorf("不该改动 RT: %s", a.RefreshToken)
 	}
 }
