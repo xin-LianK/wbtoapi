@@ -50,9 +50,9 @@ func TestBillingHeadersOfficialShape(t *testing.T) {
 		ua, domain   string
 		ent, ctype   string
 	}{
-		{"国内版个人号 POST", http.MethodPost, cnAuth(), "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "www.codebuddy.cn", "", "application/json"},
-		{"国内版企业号 POST", http.MethodPost, cnEnt, "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "www.codebuddy.cn", "corp-cn", "application/json"},
-		{"国际版个人号 GET", http.MethodGet, globalAuth(), "workbuddy-ai/5.12.3 workbuddy-ai/5.12.3 CLI/2.181.0", "www.workbuddy.ai", "", ""},
+		{"国内版个人号 POST", http.MethodPost, cnAuth(), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn", "", "application/json"},
+		{"国内版企业号 POST", http.MethodPost, cnEnt, "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn", "corp-cn", "application/json"},
+		{"国际版个人号 GET", http.MethodGet, globalAuth(), "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0", "www.workbuddy.ai", "", ""},
 	}
 	prevID := ""
 	for _, tc := range cases {
@@ -130,9 +130,9 @@ func TestRefreshHeadersOfficialShape(t *testing.T) {
 		a          *auth.Auth
 		ua, domain string
 	}{
-		{"国内版", cnAuth(), "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "www.codebuddy.cn"},
-		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0", "www.workbuddy.cn"},
-		{"国际版", globalAuth(), "workbuddy-ai/5.12.3 workbuddy-ai/5.12.3 CLI/2.181.0", "www.workbuddy.ai"},
+		{"国内版", cnAuth(), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.codebuddy.cn"},
+		{"国内版没有登录域", &auth.Auth{UID: "u-cn", AccessToken: "tok"}, "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "www.workbuddy.cn"},
+		{"国际版", globalAuth(), "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0", "www.workbuddy.ai"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := tc.a
@@ -217,9 +217,9 @@ func TestRefreshUserAgent(t *testing.T) {
 		c    *Client
 		want string
 	}{
-		{"默认", &Client{}, "workbuddy-ai/5.12.3 workbuddy-ai/5.12.3 CLI/2.181.0"},
+		{"默认", &Client{}, "workbuddy-ai/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"},
 		{"显式 user_agent", &Client{UserAgent: "MyUA/1"}, "MyUA/1"},
-		{"client_name=SaaS", &Client{ClientName: "SaaS"}, "WorkBuddy/5.12.3 workbuddy-ai/5.12.3 CLI/2.181.0"},
+		{"client_name=SaaS", &Client{ClientName: "SaaS"}, "WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0"},
 	} {
 		if got := tc.c.refreshUserAgent(globalAuth()); got != tc.want {
 			t.Errorf("%s: refreshUserAgent = %q, want %q", tc.name, got, tc.want)

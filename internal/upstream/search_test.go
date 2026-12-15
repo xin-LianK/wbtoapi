@@ -70,6 +70,7 @@ func TestSearchRequestShape(t *testing.T) {
 		"Authorization":             {"Bearer at-1"},
 		"X-Agent-Intent":            {"craft"},
 		"X-Agent-Runtime":           {"local-agent"},
+		"X-Agent-Core":              {"agent-cli"},
 		"X-Conversation-Id":         {"conv-1"},
 		"X-Conversation-Request-Id": {"rid-1"},
 		"X-Conversation-Message-Id": {msgID},
@@ -99,6 +100,7 @@ func TestSearchRequestShape(t *testing.T) {
 	}
 	h := got.Header
 	if got.URL.String() != "https://global.example/agenttool/v1/search" || h.Get("X-Agent-Runtime") != "local-agent" ||
+		h.Get("X-Agent-Core") != "" || h.Get("X-Feature-Module") != "" ||
 		h.Get("User-Agent") != "CLI/"+defaultClientVersionGlobal || h.Get("X-IDE-Version") != defaultClientVersionGlobal {
 		t.Errorf("国际版请求 = %s，头 %v", got.URL, h)
 	}

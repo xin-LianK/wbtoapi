@@ -6,8 +6,8 @@
 
 | 项 | 国内版 | 国际版 |
 |---|---|---|
-| 桌面端安装包 | WorkBuddy 5.12.3（Windows 包，本机安装目录） | WorkBuddy AI 5.12.3.45607466（macOS arm64） |
-| 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.181.0（OpenAI SDK 7.39.0） | 2.181.0（OpenAI SDK 6.25.0，分块未重抽，未确认） |
+| 桌面端安装包 | WorkBuddy 5.13.1（macOS arm64，上游静态解包） | WorkBuddy AI 5.12.4（macOS arm64） |
+| 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.185.0（OpenAI SDK 7.39.0） | 2.181.0（OpenAI SDK 7.39.0） |
 | `applicationName`（product.json） | `WorkBuddy` | `workbuddy-ai` |
 
 2026-10-20 从官网下载两个安装包（当时国内版是 5.8.3、国际版是 5.8.4），只解包阅读，没有运行；国内版 5.9.3（2026-10-28）、国际版 5.9.4（2026-10-31）出来后照同样的做法重新对过，见[与桌面端 5.9.3 的对照](#与桌面端-593-的对照)和[与国际版桌面端 5.9.4 的对照](#与国际版桌面端-594-的对照)；国内版 5.11.3 是 11-16 从本机安装目录读的，见[与桌面端 5.11.3 的对照](#与桌面端-5113-的对照)；国内版 5.12.3 是 12-06 读的，见[与国内版桌面端 5.12.3 的对照](#与国内版桌面端-5123-的对照)。要看的文件有三处：
@@ -145,12 +145,23 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 2026-12-06 读本机安装的国内版 `5.12.3`（`C:\Program Files\WorkBuddy\versions\5.12.3`，安装于 12-03）。这一版起安装目录改成版本化布局 `versions/<ver>/resources/app.asar`，自动找包的脚本要认这个路径。变化只在取值，请求头与接口路径的形状没变：
 
 - 版本与构建信息：桌面端 `5.12.3`、内置 CLI `2.181.0`（`app.asar.unpacked/cli/package.json`），`cli/product.json` 的 `commit` 是 `ecf7b820832c1ea9d8139651012fe64f67514636`、`date` 是 `2026-12-02T17:49:27.233Z`（`1796233767233`）。网关的 `defaultClientVersionCN` / `defaultCliVersionCN` / `desktopCommitCN` / `desktopReleaseDateCN` 跟着换。
-- `X-Stainless-Package-Version`：CLI 里的 OpenAI SDK 从 6.25.0 升到 `7.39.0`（`cli/dist/lazy-lite-wb/5036.*.mjs`），头名集合未变（`Retry-Count` / `Timeout` / `Lang` / `OS` / `Arch` / `Runtime` / `Runtime-Version` 照旧，`Helper-Method`、`Poll-Helper` 这类只在对应端点才带）。网关按账号域取：国内版 7.39.0、国际版仍是 6.25.0。
+- `X-Stainless-Package-Version`：CLI 里的 OpenAI SDK 从 6.25.0 升到 `7.39.0`（`cli/dist/lazy-lite-wb/5036.*.mjs`），头名集合未变（`Retry-Count` / `Timeout` / `Lang` / `OS` / `Arch` / `Runtime` / `Runtime-Version` 照旧，`Helper-Method`、`Poll-Helper` 这类只在对应端点才带）。网关按账号域取：国内版 7.39.0；国际版 5.12.4 起也是 7.39.0（5.12.3 及以前是 6.25.0）。
 - Electron 仍是 `37.10.3`（安装目录 `version` 文件为 `37.10.3-43`），Node 仍按 `v22.21.1` 发，`X-Stainless-Timeout: 1200` 与 `Retry-Count: 0` 未变。
 - 静态形态对比（30 个头、107 个端点、122 个事件码、结构锚点 5/5）与 5.11.3 相比头层零漂移，只有新增端点 `/v2/user-asset/wb-plugin/get-list`、`/v3/user-asset`、`/v3/user-asset/actions` 与新增事件 `loop_jev_dismissed`；这些都是资产与插件相关，网关不代理。
 - 未确认：CLI 7.x 是否改动对话请求体（例如流式 usage 的默认项），只核了头名集合与 SDK 版本，没有跑真实账号核对请求体。
 
 国际版同版 `5.12.3.45607466`（`download.codebuddy.ai` 的 macOS arm64 稳定包，12-03 构建）本机没有安装，取值来自上游监控仓库 12-04 的静态解包记录（未单独重抽 Electron Framework 与 OpenAI SDK 分块）：桌面端 `5.12.3`、内置 CLI `2.181.0`、`commit` `0c00400aa0ad242b3dee2db21d6260361b230804`、`date` `2026-12-03T12:55:21.374Z`（`1796302521374`），`applicationName` 仍是 `workbuddy-ai`；头名集合与 5.11.7 相比未删除网关在用项。网关的 `defaultClientVersionGlobal` / `defaultCliVersionGlobal` / `desktopCommitGlobal` / `desktopReleaseDateGlobal` 跟着换，`X-Stainless-Package-Version` 仍发 `6.25.0`（未确认，等实际重抽国际包再核）。
+
+### 与国内版桌面端 5.13.1 及国际版桌面端 5.12.4 的对照
+
+2026-12-15 按上游（yreidev/workbuddy2api-panel）12-14 的实包核验记录对齐，本仓库没有重新解包；对象是国内版 `5.13.1.46203104`（macOS arm64，全包解包）与国际版 `5.12.4.46031840`（macOS arm64，定向抽核 OpenAI SDK 分块与 Electron `Info.plist`）：
+
+- 版本与构建信息：国内版桌面端 `5.13.1`、内置 CLI `2.185.0`，上报 `commit` `61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b`、`releaseDate` `1796898039985`（`2026-12-10T10:20:39.985Z`）；国际版桌面端 `5.12.4`、内置 CLI 仍 `2.181.0`，上报 `commit` `59e2205b2b3942b3578cea867a676a1032508380`、`releaseDate` `1796730650529`（`2026-12-08T11:50:50.529Z`）；`applicationName` 仍分别为 `WorkBuddy` 与 `workbuddy-ai`。网关的 `defaultClientVersionCN` / `defaultCliVersionCN` / `desktopCommitCN` / `desktopReleaseDateCN` 与 `defaultClientVersionGlobal` / `desktopCommitGlobal` / `desktopReleaseDateGlobal` 跟着换。
+- 运行时与 OpenAI SDK：国内版 `5.13.1` 的 Electron Framework 仍是 `37.10.3`、内置 Node `v22.21.1`、后台 axios `1.16.1`；国际版 `5.12.4` 的 Electron Framework `CFBundleVersion` 也是 `37.10.3`。两域 OpenAI Node SDK 都由 `6.25.0` 升到 `7.39.0`（国内版 `5.13.1` 位于 `lazy-lite-wb/5911.58530abe.mjs` 与 `9781.309b548f.mjs`，国际版 `5.12.4` 位于 `5992.5b53c01d.mjs` 与 `9781.309b548f.mjs`），网关两域的 `X-Stainless-Package-Version` 统一为 `7.39.0`。
+- `X-Agent-Core` 与 `X-Feature-Module`：内置 CLI `2.185.0` 在模型请求（`axiosToFetchAdapter`）与联网搜索（`buildConversationHeaders`）上都无条件附加 `X-Agent-Core: agent-cli`；`X-Feature-Module` 只在独立 CLI 运行（`ideType === "cli" && ideName === "cli"`）时由 `resolveFeatureModule` 返回 `cli_local`，桌面端主进程从未配置 `featureModule`，所以桌面端不发。网关对国内版对话与联网搜索补 `X-Agent-Core: agent-cli`（国际版 `5.12.4` 内置的 `2.181.0` 暂未发送，网关也不发），两域都不发 `X-Feature-Module`。
+- 登录发起授权设备头（国内版 `5.13.1`）：`app/main/server.js` 注册了 `device-report` 出站头提供者，按正则命中 `/\/auth\/state$/`、`/\/auth-v2\/realms\/[^/]+\/signin\/[^/]+\/login$/` 与 `/\/auth\/sessions\/report$/` 时附加 `X-Device-Id`、`X-Channel-Device-Id`（同值的小写 UUID）与 `X-Device-Name`（`encodeURIComponent(deviceName.slice(0, 64))`）。网关对国内版 `POST /v2/plugin/auth/state` 附加这三项：设备 ID 由本次登录链路确定性派生的小写 UUID v4（`X-Device-Id` 与 `X-Channel-Device-Id` 同值），设备名用 `MacBook%20Pro`；`client_name="SaaS"` 旧行为不发，国际版 `5.12.4` 暂不发送。
+- 模型池限额业务码 `14024`：内置 CLI `2.185.0` 新增 `14024`（`UsageLimitExceededModelPool`），官方中文提示为「该模型已到达使用限额，请切换其他模型或联系企业管理员调整额度」。网关归为按模型限流（`ErrSoftRate` + `IsModelPoolLimit`），只冷却当前账号的该模型（`CooldownModel` / `CooldownSoftForModel`），不整号进出余额耗尽冷却。
+- 未确认：以上都只做了静态解包与离线单测，没有用真实账号在线回归 `X-Agent-Core`、`/auth/state` 设备头与 `14024` 响应（以及它的响应体是否带重置时间）；`5.13.1` 新增的远程设备会话接口 `/v2/plugin/auth/sessions/report`、`/v2/plugin/auth/sessions/heartbeat` 网关暂不接入。
 
 ## 几类请求
 
@@ -184,9 +195,10 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 
 对话请求另有这些头和字段：
 
-- 对话请求由 OpenAI Node SDK 组好（国际版 5.11.7 内置 6.25.0，国内版 5.12.3 内置 7.39.0，头名集合相同），再经内置 CLI 的 `axiosToFetchAdapter` 交给请求框架发出：SDK 加的头只去掉 `Authorization` 和 `User-Agent`，其余照发（只有设了跳过内部头的环境变量时才删）。所以对话的 `Accept` 是 SDK 的 `application/json`（`chat/completions` 不是二进制端点，走 `buildHeaders` 的默认 `Accept`；这版 SDK 流式也不改 `Accept`，由请求体 `stream:true` 决定流式），另带 8 个 `X-Stainless-*`：`Retry-Count: 0`（`maxRetries` 为 0，只发一次）、`Timeout: 1200`（SDK 把请求级超时回落到客户端超时，桌面端 `resolveRequestTimeoutMs` 默认 1200000ms，/1000）、`Lang: js`、`Package-Version: <内置 CLI 的 SDK 版本>`、`OS: MacOS`（`normalizePlatform(process.platform)`，darwin → MacOS）、`Arch: arm64`（`normalizeArch(process.arch)`）、`Runtime: node`、`Runtime-Version`（运行 CLI 的 Node 的版本：桌面端以 `ELECTRON_RUN_AS_NODE` 在 Electron 里跑 CLI，两域 5.9.3 / 5.8.4 的 mac 包都是 Electron 37.10.3、内置 Node `v22.21.1`，2026-10-28 分别读 `Electron Framework` 实测，国际版 5.9.4 也一样；国内版 5.11.3 的 Windows 包 11-16 读到的是同一个 Electron 和 Node）。SDK 所在的分块（`lazy-lite-wb/3043.50ee4dca.mjs`）5.8.3 和 5.9.3 一字不差，国际版 5.9.4 内置的 CLI 和国内版 5.9.3 相同，5.11.3 内置的 2.176.0 仍是这一块。网关 2026-10-28 起照这组值发（`injectSDKHeaders`）：`OS` / `Arch` 不取网关所在机器而是照设备指纹（`deviceOS` / `deviceArch`）映射，与设备信息同源；`client_name="SaaS"`（旧行为）不伪装桌面端，不发 `X-Stainless-*`，`Accept` 回落 `application/json, text/event-stream`；
+- 对话请求由 OpenAI Node SDK 组好（国内版 5.13.1 / 国际版 5.12.4 内置 7.39.0，5.12.3 及以前是 6.25.0，头名集合相同），再经内置 CLI 的 `axiosToFetchAdapter` 交给请求框架发出：SDK 加的头只去掉 `Authorization` 和 `User-Agent`，其余照发（只有设了跳过内部头的环境变量时才删）。所以对话的 `Accept` 是 SDK 的 `application/json`（`chat/completions` 不是二进制端点，走 `buildHeaders` 的默认 `Accept`；这版 SDK 流式也不改 `Accept`，由请求体 `stream:true` 决定流式），另带 8 个 `X-Stainless-*`：`Retry-Count: 0`（`maxRetries` 为 0，只发一次）、`Timeout: 1200`（SDK 把请求级超时回落到客户端超时，桌面端 `resolveRequestTimeoutMs` 默认 1200000ms，/1000）、`Lang: js`、`Package-Version: <内置 CLI 的 SDK 版本>`、`OS: MacOS`（`normalizePlatform(process.platform)`，darwin → MacOS）、`Arch: arm64`（`normalizeArch(process.arch)`）、`Runtime: node`、`Runtime-Version`（运行 CLI 的 Node 的版本：桌面端以 `ELECTRON_RUN_AS_NODE` 在 Electron 里跑 CLI，两域 5.9.3 / 5.8.4 的 mac 包都是 Electron 37.10.3、内置 Node `v22.21.1`，2026-10-28 分别读 `Electron Framework` 实测，国际版 5.9.4 也一样；国内版 5.11.3 的 Windows 包 11-16 读到的是同一个 Electron 和 Node）。SDK 所在的分块（`lazy-lite-wb/3043.50ee4dca.mjs`）5.8.3 和 5.9.3 一字不差，国际版 5.9.4 内置的 CLI 和国内版 5.9.3 相同，5.11.3 内置的 2.176.0 仍是这一块。网关 2026-10-28 起照这组值发（`injectSDKHeaders`）：`OS` / `Arch` 不取网关所在机器而是照设备指纹（`deviceOS` / `deviceArch`）映射，与设备信息同源；`client_name="SaaS"`（旧行为）不伪装桌面端，不发 `X-Stainless-*`，`Accept` 回落 `application/json, text/event-stream`；
 - `X-Agent-Intent: craft`、`X-Agent-Type: main`、`X-Agent-Purpose: conversation`；
 - `X-Agent-Runtime: local-agent`：2.165.0 起才有（国内版 5.9.3 起、国际版 5.9.4 起；国内版 5.11.3 内置的 2.176.0 也带），取会话元数据的 `agentRuntime`，桌面端给本机的会话设 `local-agent`；国际版 5.8.4 内置的 2.161.0 不发。网关两域都发（国际版 2026-10-31 起）；
+- `X-Agent-Core: agent-cli`：2.185.0 起才有（国内版 5.13.1，由 `axiosToFetchAdapter` 写入）；国际版 5.12.4 内置的 2.181.0 暂未发送。同版 CLI 里的 `X-Feature-Module` 只在独立 CLI 模式发送 `cli_local`，桌面端不发。网关只对国内版发送 `X-Agent-Core`，两域都不发 `X-Feature-Module`；
 - `X-IDE-Name` / `X-IDE-Type: WorkBuddy`，`X-IDE-Version` 为桌面端版本；
 - `X-Client-Version` / `X-Client-Platform: macos` / `X-Client-Product`：5.11.x 起桌面端对第一方来源统一注入（`app/main/client-identity.js` + `proxy-env2.js`，经 `CODEBUDDY_CUSTOM_HEADERS` 透传给内置 CLI），网关于请求框架与对话两条链路都补（`injectClientIdentity`），已有值不覆盖，`client_name="SaaS"` 不发，见[与国内版桌面端 5.11.3 及国际版 5.11.4 的对照](#与国内版桌面端-5113-及国际版桌面端-5114--5117-的对照)；
 - `X-Private-Data`：告诉上游能不能拿这段对话做模型优化，`"true"` 是不允许。2.161.0（国际版 5.8.4，以及国内版 5.8.3）：设置里的 `enableModelOptimization` 设过就照设置；没设过、且产品开关 `DisableYuanbaoChannel` 为真（两个域的安装包都是）时发 `"true"`。2.165.0（国内版 5.9.3、国际版 5.9.4）改了（2.176.0 与它逐字相同，11-16 核对）：设过照设置；没设过时先看产品开关 `DefaultModelOptimizationOff`（国内版包里是 `false`、国际版是 `true`，为真时直接发 `"true"`；经 `abTestService` 读，远端配置会不会改它未确认），再看是不是企业版（`isEnterpriseEditionAccount`：有企业 id，或账号类型是 `ultimate`、`exclusive`），结果国内版个人号发 `"false"`、企业号发 `"true"`，国际版都发 `"true"`。网关默认一律发 `"true"`，国际版和官方没动过开关时一样，对国内版等于用户在桌面端手动关了这个开关（2026-10-28 定）；打开 `upstream.model_optimization` 时个人号发 `"false"`、企业号仍发 `"true"`，和 5.9.3 没动过开关时一样（5.9.3 手动打开的话企业号也发 `"false"`，网关取保守的一边）；
@@ -210,7 +222,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 
 内置 CLI 的 WebSearch 工具（2.165.0 的 `performWebSearch`，2026-10-31 读国内版 5.9.3 安装包核对；国际版 5.9.4 内置的是同一份 CLI）不经请求框架，用 Node 原生 `fetch` 发 `POST <对话入口>/agenttool/v1/search`，20 秒超时。网关照这份发（`upstream/search.go`），不复用对话的头（原版 linguo2625469 是复用 `ChatHeaders` 再改几项）：
 
-- 请求头只有这些：`Accept: application/json`、`Content-Type: application/json;charset=UTF-8`、`X-Requested-With: XMLHttpRequest`、`User-Agent: CLI/<版本>`（版本是客户端信息里的 `platformVersion`，取产品配置的 `productVersion`，在桌面端里就是桌面端版本；`CLI` 是默认平台名常量）、`Authorization`、`X-Agent-Intent`（会话的模式，默认 `craft`）、`X-Agent-Runtime`（同对话，见[几类请求](#几类请求)）、`X-Conversation-ID`、`X-Conversation-Request-ID`（没有时是空串）、`X-Conversation-Message-ID` 与同值的 `X-Request-ID`（每次新生成的 `uuidv7()` 去连字符）、`X-Product`、`X-IDE-Type`、`X-IDE-Name`、`X-IDE-Version`（同 UA 里的版本）、`X-User-Id`、`X-Department-Info`（总是带，没有部门时是空串）。不带企业头（`X-Enterprise-Id`、`X-Tenant-Id`）、`X-Domain`、`X-Stainless-*` 和链路头；`Accept-Language: *`、`Sec-Fetch-Mode: cors`、`Accept-Encoding: br, gzip, deflate` 是原生 fetch（undici）自己加的。内网版（IOA）的默认头、专家会话的自定义头官方另加，网关都不涉及。`client_name` 配成 `SaaS`（旧行为）时同对话，不带 `X-IDE-*`；
+- 请求头只有这些：`Accept: application/json`、`Content-Type: application/json;charset=UTF-8`、`X-Requested-With: XMLHttpRequest`、`User-Agent: CLI/<版本>`（版本是客户端信息里的 `platformVersion`，取产品配置的 `productVersion`，在桌面端里就是桌面端版本；`CLI` 是默认平台名常量）、`Authorization`、`X-Agent-Intent`（会话的模式，默认 `craft`）、`X-Agent-Runtime`（同对话，见[几类请求](#几类请求)）、`X-Agent-Core: agent-cli`（国内版 5.13.1 / CLI 2.185.0 起，经 `buildConversationHeaders` 附加；国际版 5.12.4 暂不发，两域都不发 `X-Feature-Module`）、`X-Conversation-ID`、`X-Conversation-Request-ID`（没有时是空串）、`X-Conversation-Message-ID` 与同值的 `X-Request-ID`（每次新生成的 `uuidv7()` 去连字符）、`X-Product`、`X-IDE-Type`、`X-IDE-Name`、`X-IDE-Version`（同 UA 里的版本）、`X-User-Id`、`X-Department-Info`（总是带，没有部门时是空串）。不带企业头（`X-Enterprise-Id`、`X-Tenant-Id`）、`X-Domain`、`X-Stainless-*` 和链路头；`Accept-Language: *`、`Sec-Fetch-Mode: cors`、`Accept-Encoding: br, gzip, deflate` 是原生 fetch（undici）自己加的。内网版（IOA）的默认头、专家会话的自定义头官方另加，网关都不涉及。`client_name` 配成 `SaaS`（旧行为）时同对话，不带 `X-IDE-*`；
 - 请求体：`{"query": <搜索词>, "type": "text2text", "max_results": 5, "allowed_domains": [...], "freshness": "..."}`，后两个有才带，字段顺序照官方；域名黑名单不单独传，拼在搜索词后面：`<搜索词> (-site:a.com -site:b.com)`。搜索词至少 2 个字、`freshness` 的写法（`d`、`d1`～`d30`、`m`、`m1`～`m12`、`y`、`y1`～`y5`），官方在发请求前就校验，网关同样；
 - 回应：HTTP 不是 2xx，或回应体的 `code` 不是 0，官方都当失败；网关按[错误码](#错误码)归类，决定罚不罚号（见 [API 参考](api.md#联网搜索)）。结果按 `title`（空的写 `Untitled`）、`url`、`snippet`、`site`、`favicon` 整理，链接不是 http/https 的条目去掉，图标不安全的只去掉图标，去掉过条目时 `total_results` 改成剩下的条数（`filterUnsafeResults`）。官方还拿本地的恶意域名库再筛一遍，网关没有这个库，不筛；
 - 交给模型的文字照官方 `formatSearchResults`：`# Search Results for "<搜索词>"`，每条是 `## <序号>. [<标题>](<链接>)`、摘要、`**URL:** <链接>`、`---`，最后一行 `*Found N result(s) • Provider: <提供方> • Search performed on <UTC 日期>*`；没有结果时是 `No search results found for query: "<搜索词>"`，结果都被筛掉时是 `No safe search results found for query: "<搜索词>"`。
@@ -242,7 +254,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 
 - 国际版三个同时发。国内版先发汇总和免费包，汇总显示是纯免费号（`isFreeOnlySummary`：`IsPaidUser` 为假、订阅包没有或是免费包、各档都是免费包，一档都没有不算）就不查付费包（`skipPaidForFreeUser`，5.9 起；调用方带 `force` 时照查，网关一律按不带算）；汇总没查到照查。
 - 付费包代码 5.9 起多了 BuddyOne 会员 `TCACA_code_043`，5.8.3 / 5.8.4 没有。
-- 两个列表按 `ResourceId` 去重；按天发放的包（`CapacityType` 4）有当天的发放明细时用明细，其余用 `CycleCapacitySizePrecise` / `CycleCapacityRemainPrecise`（字符串）。
+- 两个列表按 `ResourceId` 去重；按天发放的包（`CapacityType` 4）有当天的发放明细时用明细，其余用 `CycleCapacitySizePrecise` / `CycleCapacityRemainPrecise`（字符串）。资源点包（`CapacityUnit` / `OriginUnit` 为 `point`）不计入对话积分余额与到期提醒：老端点 `/v2/billing/meter/get-user-resource` 的单包对象有这两个字段，字段缺失按 `credits` 处理（manager #534）；
 - 余额以汇总为准；汇总没查到时用逐包合计，同时有几个订阅档只算排在最前的一个（`excludeSuppressedPlanBase`：先比档位，BuddyOne 会员、旗舰、高级、专业、青春、专业试用、免费月包依次往后，再让没用完的、额度大的在前）。这条 5.9.3 只对国内版做，5.9.4 起两域都做，专业试用那两档也是 5.9.4 才排进去。
 - 官方三个请求任一失败，这次查询就整次算失败、不显示积分（`refusing to report incomplete credits`）。网关从宽：两个列表任一失败算查询失败，汇总失败时照用逐包合计（2026-10-20 生产实测两者一致）。
 - 版本档（外观上报的 `editionType`）先看汇总的订阅包（5.9 起），认不出再看逐包列表里有哪档订阅包。
@@ -284,7 +296,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 
 | 请求 | 路径 | 另带的头 |
 |---|---|---|
-| 发起授权 | `POST /v2/plugin/auth/state?platform=<platform>`，请求体 `{}` | `X-Domain`（登录域）、`X-Custom-Channel-Id: unknown`、有设备令牌时 `X-Device-Token`、四个 `X-No-*: true` |
+| 发起授权 | `POST /v2/plugin/auth/state?platform=<platform>`，请求体 `{}` | `X-Domain`（登录域）、`X-Custom-Channel-Id: unknown`、有设备令牌时 `X-Device-Token`、四个 `X-No-*: true`；国内版 5.13.1 起另带 `X-Device-Id`、`X-Channel-Device-Id`（同值小写 UUID v4）与 `X-Device-Name: MacBook%20Pro`（`client_name="SaaS"` 旧行为不发；国际版 5.12.4 暂不发） |
 | 轮询令牌 | `GET /v2/plugin/auth/token?state=<state>` | 四个 `X-No-*: true` |
 | 取账号（国内版） | `GET /v2/plugin/account` | `Authorization`、`X-Domain` |
 | 取账号（国际版） | `GET /v2/plugin/login/account?state=<state>` | `Authorization`、`X-Domain`、`X-No-User-Id` 等三个 |
@@ -485,6 +497,7 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 | `14001` `14012` `14013` `14014` `14018` `14019` `14022` `14023` | `UsageLimitExceeded*`、`UsageLimitUserExhausted`、`UsageLimitNoTokenBudget`、`UsageLimitEnterprisePackageExhausted` | 额度用完（`isQuotaExhaustedError`），不重试 | 余额不足，冷却到次日 04:00 |
 | `14015` | `UsageLimitLicenseExpired` | 归授权过期 | 账号软冷却 |
 | `14016` `14017` | `UsageLimitEnterpriseNotActivated`、`UsageLimitUserNotActivated` | 归未激活 | 账号软冷却 |
+| `14024` | `UsageLimitExceededModelPool` | 模型池额度到达上限，提示切换模型或联系管理员调整 | 只冷却这个号的这个模型（`CooldownModel` / `CooldownSoftForModel`），有重置时间按重置时间、没有按软冷却时长，换别的模型照样用 |
 | `10105` | `ConversationLimitExceeded` | 归同时进行的会话太多 | 账号冷却约 60 秒，当场换号 |
 | `6020` | 桌面端容量排队的 `WAITING` | 在原来的号上排队，到号后原样重发 | 不罚账号、不换号，在这个号上照官方排队，到号原样重发；等不到回 503 + `upstream_busy`，见[容量排队](#容量排队) |
 | `6021` | 桌面端容量排队的 `FULL` | 队列满，只提示，不自动重发 | 不罚账号、不换号，回 503 + `upstream_busy` |
@@ -492,6 +505,8 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 | `11115` | `ContextTooLong` | 归输入超长 | 不罚账号、不换号，原文返回；文案照 `isInputLengthError` 的词表与正则认 |
 
 `14022`（`UsageLimitExceededDepartment`，部门额度用完）和 `14023`（企业资源包用完）桌面端 5.9.3 内置的 CLI 2.165.0 还没有，npm 上的官方 CLI（`@tencent-ai/codebuddy-code` 2.179.0 读包）已列进 `isQuotaExhaustedError` 的码集合。网关和别的额度码一样冷却到次日 04:00，余额刷新发现恢复就提前解冻；部门额度、企业资源包实际什么时候恢复未确认，没见过实际响应。
+
+`14024`（`UsageLimitExceededModelPool`）随国内版 5.13.1 内置的 CLI 2.185.0 引入，官方提示用户切换其他模型。网关归入按模型软冷却：有重置时间就冷却到那时（封顶 `soft_rate_max`），没有就按账号的软冷却退避时长只冷却 `(uid, model)`，同号换别的模型不受影响；真实响应体是否带重置时间未确认。
 
 容量排队的三个码不在内置 CLI 里，在桌面端，网关怎么排见[容量排队](#容量排队)。`6021` 上游 linguo2625469 `f14f374` 生产见过 `429 {"code":6021,"msg":"queue.full.title"}`（以前落进通用 429，逐号软冷却，2 秒内整池健康号全被冷却）；`6020`、`6022` 没见过实际响应。
 

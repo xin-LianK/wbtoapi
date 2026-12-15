@@ -14,7 +14,8 @@ import (
 
 // TestChatHeadersOfficialShape chat 出站头对齐官方 CLI 的对话请求（10-19 生产逐项实测）：
 // 该带的都带，官方对话请求里没有的一个都不带；企业号加 X-Enterprise-Id 与同值的 X-Tenant-Id；
-// 两域（国内版 5.12.3 / CLI 2.181.0、国际版 5.12.3 / CLI 2.181.0）都带 X-Agent-Runtime: local-agent。
+// 两域（国内版 5.13.1 / CLI 2.185.0、国际版 5.12.4 / CLI 2.181.0）都带 X-Agent-Runtime: local-agent；
+// 国内版另带 X-Agent-Core: agent-cli。
 func TestChatHeadersOfficialShape(t *testing.T) {
 	auth.SetGlobalEnabled(true)
 	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
@@ -50,15 +51,21 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 				"X-Agent-Intent":   "craft",
 				"X-Agent-Type":     "main",
 				"X-Agent-Runtime":  "local-agent",
-				"X-Agent-Purpose":  "conversation",
-				"X-Private-Data":   "true",
-				"X-Product":        "SaaS",
+				"X-Agent-Core": func() string {
+					if tc.a.IsGlobal() {
+						return ""
+					}
+					return "agent-cli"
+				}(),
+				"X-Agent-Purpose": "conversation",
+				"X-Private-Data":  "true",
+				"X-Product":       "SaaS",
 				// 客户端身份头（5.11.x 起第一方请求统一带）：版本、平台、产品名。
 				"X-Client-Version":  (&Client{}).clientVersion(tc.a),
 				"X-Client-Platform": "macos",
 				"X-Client-Product":  applicationNameFor(tc.a),
-				// OpenAI SDK 的 8 个 X-Stainless-*（见 injectSDKHeaders）：SDK 版本按域取（国内版 7.39.0、
-				// 国际版 6.25.0），设备指纹是 Mac arm64、Electron 内置 v22.21.1，其余取值与域无关。
+				// OpenAI SDK 的 8 个 X-Stainless-*（见 injectSDKHeaders）：SDK 版本两域同为 7.39.0，
+				// 设备指纹是 Mac arm64、Electron 内置 v22.21.1，其余取值与域无关。
 				"X-Stainless-Retry-Count":     "0",
 				"X-Stainless-Timeout":         "1200",
 				"X-Stainless-Lang":            "js",
@@ -77,7 +84,7 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 			for _, k := range []string{
 				"Origin", "Referer", "Accept-Language", "X-CodeBuddy-Request", "X-Machine-ID", "X-Session-ID",
 				"X-No-Enterprise-Id", "X-No-Department-Info", "X-No-User-Id", "X-No-Authorization", "X-Root-Request-ID",
-				"X-Refresh-Token", "X-Expert-Id", "X-Device-Token", "X-Moderation-Type",
+				"X-Refresh-Token", "X-Expert-Id", "X-Device-Token", "X-Moderation-Type", "X-Feature-Module",
 			} {
 				if v := req.Header.Values(k); len(v) > 0 {
 					t.Errorf("官方对话请求不带 %s，实际 %q", k, v)

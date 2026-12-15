@@ -62,17 +62,16 @@ const (
 // 不受 user_agent 覆盖影响（同以前）。
 func (c *Client) desktopUA(a *auth.Auth) string { return c.defaultDaemonUA(a) }
 
-// 两域桌面端安装包 cli/product.json 的 commit 与 date（毫秒）：国内版 5.12.3、国际版
-// 5.12.3。上报事件按账号所在的域取：任务中心只对国内版个人号开放，每日活跃上报两域都发。配了
-// client_version 时版本号跟着变，这两项不变。国内版 2026-12-06 读本机 Windows 包的
-// resources/app.asar.unpacked/cli（5.12.3.…，CLI 2.181.0，date 取 CLI 构建时间）；
-// 国际版 5.12.3.45607466 是 2026-12-04 上游监控仓库静态解包核对（12-03 构建），
-// 此前国内版这两项是从 macOS 包读的，与 Windows 包差几秒，已按现装包更正。
+// 两域桌面端安装包 cli/product.json 的 commit 与 date（毫秒）：国内版 5.13.1、国际版
+// 5.12.4。上报事件按账号所在的域取：任务中心只对国内版个人号开放，每日活跃上报两域都发。配了
+// client_version 时版本号跟着变，这两项不变。国内版 5.13.1 是 macOS arm64 5.13.1.46203104
+// （CLI 2.185.0，12-14 上游静态解包核对）；国际版 5.12.4.46031840 是 12-08 构建的 macOS arm64
+// 稳定包（12-14 上游静态解包核对）。
 const (
-	desktopCommitCN          = "ecf7b820832c1ea9d8139651012fe64f67514636"
-	desktopReleaseDateCN     = int64(1796233767233) // 2026-12-02T17:49:27.233Z
-	desktopCommitGlobal      = "0c00400aa0ad242b3dee2db21d6260361b230804"
-	desktopReleaseDateGlobal = int64(1796302521374) // 2026-12-03T12:55:21.374Z
+	desktopCommitCN          = "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b"
+	desktopReleaseDateCN     = int64(1796898039985) // 2026-12-10T10:20:39.985Z
+	desktopCommitGlobal      = "59e2205b2b3942b3578cea867a676a1032508380"
+	desktopReleaseDateGlobal = int64(1796730650529) // 2026-12-08T11:50:50.529Z
 )
 
 // desktopBuild 账号所在域的桌面端 commit 与发布时间。

@@ -97,8 +97,19 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
 		loginWantHeader(t, h, "X-No-Department-Info", "true")
 		loginWantHeaderAbsent(t, h, "Authorization")
+		if !global {
+			devID := h.Get("X-Device-Id")
+			if !loginDeviceUUIDRe.MatchString(devID) {
+				t.Errorf("X-Device-Id = %q，应为小写 UUID v4", devID)
+			}
+			loginWantHeader(t, h, "X-Channel-Device-Id", devID)
+			loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
+		} else {
+			loginWantHeaderAbsent(t, h, "X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
+		}
 	case loginKindToken:
-		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token")
+		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token",
+			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
 		loginWantHeader(t, h, "X-No-Authorization", "true")
 		loginWantHeader(t, h, "X-No-User-Id", "true")
 		loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
@@ -110,7 +121,8 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		}
 		loginWantHeader(t, h, "Authorization", "Bearer "+tok.AccessToken)
 		loginWantHeader(t, h, "X-Domain", d)
-		loginWantHeaderAbsent(t, h, "Content-Type", "X-Custom-Channel-Id", "X-Device-Token", "X-No-Authorization")
+		loginWantHeaderAbsent(t, h, "Content-Type", "X-Custom-Channel-Id", "X-Device-Token", "X-No-Authorization",
+			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
 		if global {
 			loginWantHeader(t, h, "X-No-User-Id", "true")
 			loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
@@ -124,6 +136,7 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 // loginTraceparent 登录各请求的 traceparent：同一条 trace（loginSessionId 去掉连字符），
 // 子 span 16 位 hex。
 var loginTraceparent = regexp.MustCompile(`^00-([0-9a-f]{32})-([0-9a-f]{16})-01$`)
+var loginDeviceUUIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // loginAssertTrace 核对登录请求的链路头：国际版发起授权不带根 span 的头（官方 fetchAuthState
 // 把 requestHeaders 放在了 headers 外面），其余请求都带；所有请求都带登录观测的 traceparent，
