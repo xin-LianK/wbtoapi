@@ -177,5 +177,8 @@ describe('snapshotPackageAccounts', () => {
     // Go 端 time.Time 零值也当作没有到期信息
     const zero = snapshotPackageAccounts([{ uid: 'z', credits_earliest_expiry: '0001-01-01T00:00:00Z', credits_earliest_remaining: 5 } as Account])
     expect(zero[0].packages).toEqual([])
+    // 已禁用账号不计入到期提醒
+    const active = snapshotPackageAccounts([{ uid: 'off', credits_earliest_expiry: day(2), credits_earliest_remaining: 10, disabled: true } as Account])
+    expect(active).toEqual([])
   })
 })

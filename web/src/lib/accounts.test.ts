@@ -75,6 +75,15 @@ describe('账号表辅助', () => {
     expect(creditsText(null, undefined)).toBe('—')
     const pool = poolCredits([{ ...base, credits: 30, credits_total: 100 }, { ...base, credits: 80 }, unlimited])
     expect(pool).toEqual({ remain: 110, total: 100, unlimited: 1, max: 80 })
+    // 已禁用账号不计入合计；负值钳 0，进度不超过 100%
+    const withDisabled = poolCredits([
+      { ...base, credits: 30, credits_total: 100 },
+      { ...base, uid: 'off', credits: 9999, credits_total: 10000, disabled: true },
+      { ...base, uid: 'neg', credits: -5, credits_total: 100 },
+    ])
+    expect(withDisabled).toEqual({ remain: 30, total: 200, unlimited: 0, max: 30 })
+    expect(creditPercent({ ...base, credits: 150, credits_total: 100 }, 200)).toBe(100)
+    expect(creditPercent({ ...base, credits: -5 }, 200)).toBe(0)
   })
   it('按状态和关键字筛选、按列排序', () => {
     const list = [

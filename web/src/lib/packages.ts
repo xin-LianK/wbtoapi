@@ -316,10 +316,11 @@ export function sortExpiryRows(list: PackageAccount[], now: number) {
 
 /**
  * 总览里每个账号只带最早一批到期（credits_earliest_*，后台刷余额时记下），换成逐包明细的形状，
- * 没点「检查」之前到期提醒先拿它顶上，不查上游（同上游 0ab6690）。只有一批，所以没有随后批次和 7 天合计。
+ * 没点「检查」之前到期提醒先拿它顶上，不查上游（同上游 0ab6690）。只有一批，所以没有随后批次和 7 天合计；
+ * 已禁用账号不计入到期提醒。
  */
 export function snapshotPackageAccounts(list: Account[] | null | undefined): PackageAccount[] {
-  return (list || []).map((a) => {
+  return (list || []).filter((a) => !a.disabled).map((a) => {
     const at = Date.parse(a.credits_earliest_expiry || '')
     const remain = Number(a.credits_earliest_remaining || 0)
     return {
