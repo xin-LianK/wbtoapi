@@ -294,6 +294,43 @@ func TestResourceCapacitySlice(t *testing.T) {
 	}
 }
 
+// TestUserResourcesExcludeResourcePoints 资源点包（CapacityUnit=point）不计入对话积分余额与到期，
+// credits 及字段缺失的包照常计入（manager #534）。
+func TestUserResourcesExcludeResourcePoints(t *testing.T) {
+	old := billingRetryDelay
+	billingRetryDelay = 0
+	t.Cleanup(func() { billingRetryDelay = old })
+	soonEnd := time.Now().In(softRateResetLoc).Add(48 * time.Hour).Format(packageEndLayout)
+	f := newUpFake(t)
+	f.onResources(
+		`{"Packages":[{"CycleTotalCapacity":"100","CycleRemainCapacity":"60","CapacityUnit":"credits"},{"CycleTotalCapacity":"15000","CycleRemainCapacity":"15000","CapacityUnit":"point"}]}`,
+		cyclePkg("积分", 100, 60, `"CapacityUnit":"credits","CycleEndTime":"`+soonEnd+`"`),
+		cyclePkg("资源点包", 15000, 15000, `"CapacityUnit":"point","OriginUnit":"point","CycleEndTime":"`+soonEnd+`"`),
+		cyclePkg("缺字段", 10, 5, `"CycleEndTime":"`+soonEnd+`"`),
+	)
+	c := upClient(f)
+	packs, remain, size, err := c.CreditPackages(upAuth())
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if len(packs) != 2 || remain != 65 || size != 110 {
+		t.Fatalf("packs=%d remain=%d size=%d，资源点包不应计入", len(packs), remain, size)
+	}
+	for _, p := range packs {
+		if p.Name == "资源点包" {
+			t.Fatalf("资源点包不应出现在积分构成：%+v", packs)
+		}
+	}
+	// 汇总接口里带 point 包时同样不计（字段缺失按 credits 兼容）。
+	gotRemain, gotTotal, _, _, _, err := c.UserResourceDetailedWithExpiry(upAuth(), 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if gotRemain != 60 || gotTotal != 100 {
+		t.Fatalf("汇总含 point 包时 remain=%d total=%d，应为 60/100", gotRemain, gotTotal)
+	}
+}
+
 // TestUserResourceSummaryPreferred 余额与总额取汇总（各档相加），汇总查不到或解析不了时用逐包合计；
 // 快到期分桶仍按逐包，且不超过余额。
 func TestUserResourceSummaryPreferred(t *testing.T) {

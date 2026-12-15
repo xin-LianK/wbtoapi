@@ -113,6 +113,9 @@ type resourceAccount struct {
 	SubProductCode string `json:"SubProductCode"`
 	SubProductName string `json:"SubProductName"`
 	CapacityType   int    `json:"CapacityType"`
+	// CapacityUnit / OriginUnit：credits 才是对话积分，point 是云服务资源点包（manager #534）。
+	CapacityUnit string `json:"CapacityUnit"`
+	OriginUnit   string `json:"OriginUnit"`
 
 	CycleCapacitySizePrecise   preciseCount `json:"CycleCapacitySizePrecise"`
 	CycleCapacityRemainPrecise preciseCount `json:"CycleCapacityRemainPrecise"`
@@ -134,6 +137,21 @@ type resourceAccount struct {
 // oneOff 包是一次性发放、不按周期刷新的。
 func (r resourceAccount) oneOff() bool {
 	return oneOffPackageCodes[r.PackageCode] || r.global && globalOneOffPackageCodes[r.PackageCode]
+}
+
+// creditCapacity 包是否计入对话积分：只算 CapacityUnit=credits（字段缺失按 credits 兼容），
+// 资源点包（CapacityUnit=point）属于云服务资源点，不计入余额与到期（manager #534）。
+func creditCapacity(capacityUnit, originUnit string) bool {
+	u := strings.TrimSpace(capacityUnit)
+	if u == "" {
+		u = strings.TrimSpace(originUnit)
+	}
+	return u == "" || strings.EqualFold(u, "credits")
+}
+
+// creditOnly 本包是否计入对话积分。
+func (r resourceAccount) creditOnly() bool {
+	return creditCapacity(r.CapacityUnit, r.OriginUnit)
 }
 
 // refreshes 包是否按周期刷新（订阅、体验这类，官方只显示 CycleEndTime 的刷新时间）。
@@ -327,6 +345,9 @@ func (c *Client) userResources(a *auth.Auth) ([]resourceAccount, *resourceSummar
 	out := make([]resourceAccount, 0, len(paid)+len(free))
 	seen := make(map[string]bool, len(paid)+len(free))
 	for _, r := range append(paid, free...) {
+		if !r.creditOnly() {
+			continue
+		}
 		if r.ResourceID != "" {
 			if seen[r.ResourceID] {
 				continue
@@ -352,9 +373,11 @@ func (c *Client) resourceSummary(a *auth.Auth) *resourceSummary {
 	}
 	var resp struct {
 		Packages []struct {
-			Code  string       `json:"PackageCode"`
-			Total preciseCount `json:"CycleTotalCapacity"`
-			Left  preciseCount `json:"CycleRemainCapacity"`
+			Code         string       `json:"PackageCode"`
+			Total        preciseCount `json:"CycleTotalCapacity"`
+			Left         preciseCount `json:"CycleRemainCapacity"`
+			CapacityUnit string       `json:"CapacityUnit"`
+			OriginUnit   string       `json:"OriginUnit"`
 		} `json:"Packages"`
 		Subscription string   `json:"SubscriptionPackageCode"`
 		PaidUser     jsTruthy `json:"IsPaidUser"`
@@ -364,6 +387,9 @@ func (c *Client) resourceSummary(a *auth.Auth) *resourceSummary {
 	}
 	s := &resourceSummary{subscription: resp.Subscription, paidUser: bool(resp.PaidUser)}
 	for _, p := range resp.Packages {
+		if !creditCapacity(p.CapacityUnit, p.OriginUnit) {
+			continue
+		}
 		s.total += float64(p.Total)
 		s.left += float64(p.Left)
 		s.codes = append(s.codes, p.Code)
