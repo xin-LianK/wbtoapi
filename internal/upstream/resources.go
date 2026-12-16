@@ -113,7 +113,7 @@ type resourceAccount struct {
 	SubProductCode string `json:"SubProductCode"`
 	SubProductName string `json:"SubProductName"`
 	CapacityType   int    `json:"CapacityType"`
-	// CapacityUnit / OriginUnit：credits 才是对话积分，point 是云服务资源点包（manager #534）。
+	// CapacityUnit / OriginUnit：credit/credits 才是对话积分，point 是云服务资源点包（manager #534/#535）。
 	CapacityUnit string `json:"CapacityUnit"`
 	OriginUnit   string `json:"OriginUnit"`
 
@@ -139,14 +139,15 @@ func (r resourceAccount) oneOff() bool {
 	return oneOffPackageCodes[r.PackageCode] || r.global && globalOneOffPackageCodes[r.PackageCode]
 }
 
-// creditCapacity 包是否计入对话积分：只算 CapacityUnit=credits（字段缺失按 credits 兼容），
-// 资源点包（CapacityUnit=point）属于云服务资源点，不计入余额与到期（manager #534）。
+// creditCapacity 包是否计入对话积分：算 CapacityUnit=credit（单数，签到/活跃 Bonus Pack）
+// 与 credits（复数，订阅包；字段缺失按 credits 兼容）；资源点包（CapacityUnit=point）
+// 属于云服务资源点，不计入余额与到期（manager #534/#535）。
 func creditCapacity(capacityUnit, originUnit string) bool {
 	u := strings.TrimSpace(capacityUnit)
 	if u == "" {
 		u = strings.TrimSpace(originUnit)
 	}
-	return u == "" || strings.EqualFold(u, "credits")
+	return u == "" || strings.EqualFold(u, "credit") || strings.EqualFold(u, "credits")
 }
 
 // creditOnly 本包是否计入对话积分。

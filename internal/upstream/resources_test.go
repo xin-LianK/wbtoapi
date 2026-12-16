@@ -295,7 +295,7 @@ func TestResourceCapacitySlice(t *testing.T) {
 }
 
 // TestUserResourcesExcludeResourcePoints 资源点包（CapacityUnit=point）不计入对话积分余额与到期，
-// credits 及字段缺失的包照常计入（manager #534）。
+// credit（单数）/credits 及字段缺失的包照常计入（manager #534/#535）。
 func TestUserResourcesExcludeResourcePoints(t *testing.T) {
 	old := billingRetryDelay
 	billingRetryDelay = 0
@@ -303,8 +303,9 @@ func TestUserResourcesExcludeResourcePoints(t *testing.T) {
 	soonEnd := time.Now().In(softRateResetLoc).Add(48 * time.Hour).Format(packageEndLayout)
 	f := newUpFake(t)
 	f.onResources(
-		`{"Packages":[{"CycleTotalCapacity":"100","CycleRemainCapacity":"60","CapacityUnit":"credits"},{"CycleTotalCapacity":"15000","CycleRemainCapacity":"15000","CapacityUnit":"point"}]}`,
+		`{"Packages":[{"CycleTotalCapacity":"100","CycleRemainCapacity":"60","CapacityUnit":"credits"},{"CycleTotalCapacity":"30","CycleRemainCapacity":"20","CapacityUnit":"credit"},{"CycleTotalCapacity":"15000","CycleRemainCapacity":"15000","CapacityUnit":"point"}]}`,
 		cyclePkg("积分", 100, 60, `"CapacityUnit":"credits","CycleEndTime":"`+soonEnd+`"`),
+		cyclePkg("单数积分包", 30, 20, `"CapacityUnit":"credit","CycleEndTime":"`+soonEnd+`"`),
 		cyclePkg("资源点包", 15000, 15000, `"CapacityUnit":"point","OriginUnit":"point","CycleEndTime":"`+soonEnd+`"`),
 		cyclePkg("缺字段", 10, 5, `"CycleEndTime":"`+soonEnd+`"`),
 	)
@@ -313,7 +314,7 @@ func TestUserResourcesExcludeResourcePoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if len(packs) != 2 || remain != 65 || size != 110 {
+	if len(packs) != 3 || remain != 85 || size != 140 {
 		t.Fatalf("packs=%d remain=%d size=%d，资源点包不应计入", len(packs), remain, size)
 	}
 	for _, p := range packs {
@@ -326,8 +327,8 @@ func TestUserResourcesExcludeResourcePoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if gotRemain != 60 || gotTotal != 100 {
-		t.Fatalf("汇总含 point 包时 remain=%d total=%d，应为 60/100", gotRemain, gotTotal)
+	if gotRemain != 80 || gotTotal != 130 {
+		t.Fatalf("汇总含 point 包时 remain=%d total=%d，应为 80/130", gotRemain, gotTotal)
 	}
 }
 
