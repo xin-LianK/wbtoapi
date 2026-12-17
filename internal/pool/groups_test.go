@@ -164,6 +164,28 @@ func TestPriorityTiers(t *testing.T) {
 	}
 }
 
+// TestNegativePriorityTiers 负数优先级单独提权：默认 0 的号不动，负数的号独占候选层。
+func TestNegativePriorityTiers(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "default"})
+	p.Add(&auth.Auth{UID: "vip"})
+	if !p.SetPriority("vip", -1) {
+		t.Fatal("SetPriority(-1) 应成功")
+	}
+	for range 10 {
+		a := p.PickExcludingForRealm(nil, "", "")
+		if a == nil || a.UID != "vip" {
+			t.Fatalf("负数优先级应先用 vip，实际 %+v", a)
+		}
+		p.mu.Lock()
+		p.byUID["vip"].lastUsed = time.Time{}
+		p.mu.Unlock()
+	}
+	if st, _ := p.Status("default"); st.Priority != 0 {
+		t.Fatalf("其余默认号优先级不应变化: %d", st.Priority)
+	}
+}
+
 // TestSessionCandidatesTierAndSkip 会话候选（续用、分配、换号回用过的号）只有最高那层，skip 里的号不算。
 func TestSessionCandidatesTierAndSkip(t *testing.T) {
 	p := New("")

@@ -109,7 +109,7 @@ Claude Code、Codex 等客户端的系统提示词里有固定模板句，可能
 **日志怎么看**：每轮末尾有一行汇总，失败的号和跳过的号都带 `昵称(uid8)` 与错误原文，例如：
 
 ```
-checkin 汇总：成功 2 / 已签到 3 / 失败 1 / 跳过 1；失败明细 193****7419(1f2ec734)：upstream soft_rate (http 429): {"error_msg":"Too Many Requests"}；跳过明细 xi***@gmail.com(2168905e)：国际版（global）无签到体系
+checkin 汇总：成功 2 / 已签到 3 / 失败 1 / 跳过 1；失败明细 193****7419(1f2ec734)：upstream soft_rate (http 429): {"error_msg":"Too Many Requests"}；跳过明细 xi***@gmail.com(2168905e)：已禁用（schedule.include_disabled_in_tasks 未开）
 ```
 
 保活（`keepalive 汇总`）同样有成功/失败/跳过三档与明细。

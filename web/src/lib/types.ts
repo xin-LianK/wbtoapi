@@ -63,7 +63,7 @@ export interface Account {
   realm?: string
   /** 企业版（auth 带 enterpriseId）：没有签到 / 成长任务；credits_total 是分配额度，-1 = 不限量 */
   enterprise?: boolean
-  /** 本地今日已签到（签到成功或上游「今天已签到」都算；国际版没有签到，恒为 false） */
+  /** 本地今日已签到（签到成功或上游「今天已签到」都算；企业版没有签到，恒为 false） */
   checkin_done?: boolean
   disabled: boolean
   disabled_reason?: string
@@ -88,7 +88,7 @@ export interface Account {
   blocked_models?: BlockedModel[]
   /** 号所在的账号分组（Group 的 id）；没分组时没有这个字段 */
   groups?: string[]
-  /** 优先级，0～99，越小越先用（默认 0）；选号只在最小的那一层里挑，那层都接不了才轮到下一层 */
+  /** 优先级，-99～99，越小越先用（默认 0）；选号只在最小的那一层里挑，那层都接不了才轮到下一层 */
   priority?: number
   /**
    * 出站身份（internal/upstream/identity.go）：官方同一套账号按客户端形态分了几条配额线，

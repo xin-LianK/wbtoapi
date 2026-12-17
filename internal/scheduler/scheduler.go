@@ -553,17 +553,13 @@ func (s *Scheduler) RunCheckinNow() {
 			skip(st, "没有 refresh token")
 			continue
 		}
-		// D4 门控：realm=global 账号无签到体系，直接跳过（不发起任何上游调用，避免风控）。
-		// 经 auth.Realm() 统一判定：逃生门（global.enabled=false）下 global 账号被降级为 cn、
-		// 按 CN 处理——这是逃生门的刻意语义（纯 CN 部署锁死一切 global），与引用处一致。
-		if a.IsGlobal() {
-			skip(st, "国际版（global）无签到体系")
-			continue
-		}
 		// 企业版无签到体系：上游对 POST /v2/billing/meter/daily-checkin 直接
 		// 400 code 10001「企业账号不支持该操作」。跳过签到，但**不 continue**——
 		// 下方余额查询照常跑（企业额度走 get-enterprise-user-usage 口径，且是
 		// credit_floor 判定与面板额度展示的唯一数据源）。
+		// 国际版个人号自桌面端 5.12.5 起已开放每日签到（productFeatures.DisableCheckin=false），
+		// 与国内版共用 /v2/billing/meter/{checkin-activity-status,daily-checkin}（按域走各自 base）；
+		// 后续的连登兑换 runStreakBonus 因国际版 UserGrowth 仍关闭继续跳过 global。
 		if !a.IsEnterprise() {
 			if err := retrySoftRate(func() error { return s.cfg.Upstream.DailyCheckin(a) }); err != nil {
 				// "今天已签到"是幂等成功（上游对重复签到返回 code!=0），不再当失败打 error 行。

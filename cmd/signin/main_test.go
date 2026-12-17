@@ -257,16 +257,8 @@ func TestSigninRefresh(t *testing.T) {
 	}
 }
 
-// isAlready 的各判定分支与截断辅助函数。
+// 截断辅助函数。
 func TestSigninHelpers(t *testing.T) {
-	for _, msg := range []string{"今天已签到", "ALREADY checked", "checkin failed", "code=400 x"} {
-		if !isAlready(msg) {
-			t.Fatalf("isAlready(%q) 应为 true", msg)
-		}
-	}
-	if isAlready("boom") {
-		t.Fatal("无关错误不应判已签到")
-	}
 	if got := trunc("0123456789", 4); got != "0123" {
 		t.Fatalf("trunc=%q", got)
 	}

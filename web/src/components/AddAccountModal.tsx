@@ -201,7 +201,7 @@ function LoginPanel({ onClose }: { onClose: () => void }) {
           <Radio value="cn"><Radio.Content><Radio.Control><Radio.Indicator /></Radio.Control>国内版（CN）</Radio.Content></Radio>
           <Radio value="global"><Radio.Content><Radio.Control><Radio.Indicator /></Radio.Control>国际版（Global）</Radio.Content></Radio>
         </div>
-        <Description>国际版登录后，网关自动完成注册地区、激活与试用额度领取，全程无需手动操作。</Description>
+        <Description>国际版登录后，网关自动完成注册地区、激活、试用额度领取与签到，全程无需手动操作。</Description>
       </RadioGroup>
       <PoolPicker
         value={pool}

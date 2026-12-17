@@ -120,6 +120,29 @@ export function rateLimitInfo(row: RateLimitedModel, now: number): RateLimitInfo
  */
 export const isUnlimited = (a: Pick<Account, 'credits_total'>) => a.credits_total === -1
 
+export interface CheckinResp {
+  checkin_done: boolean
+  checkin_message?: string
+  enterprise?: boolean
+  credits?: number
+  credits_total?: number
+  balance_error?: string
+}
+
+/** 单号签到与余额刷新各有结果，HTTP 200 只表示面板处理完了请求。 */
+export function checkinNotice(r: CheckinResp) {
+  const balanceError = r.balance_error ? `，刷新余额失败：${r.balance_error}` : ''
+  if (r.enterprise) return { level: 'warning', text: (r.checkin_message || '企业账号跳过签到') + balanceError } as const
+  if (!r.checkin_done) {
+    const reason = r.checkin_message ? `：${r.checkin_message}` : ''
+    return { level: 'danger', text: '签到失败' + reason + balanceError } as const
+  }
+  const title = r.checkin_message ? '今日已签到' : '签到成功'
+  if (balanceError) return { level: 'warning', text: title + balanceError } as const
+  const credits = r.credits != null ? '，积分 ' + creditsText(r.credits, r.credits_total) : ''
+  return { level: 'success', text: title + credits } as const
+}
+
 /** 积分的文字口径（toast、详情）：「120 / 500」「120」「不限」 */
 export function creditsText(credits: number | null | undefined, total: number | null | undefined): string {
   if (total === -1) return '不限'
@@ -262,7 +285,8 @@ export function groupLine(a: Pick<Account, 'groups' | 'priority'>, nameOf: (id: 
   return [names.length ? '分组 ' + names.join('、') : '', a.priority ? '优先级 ' + a.priority : ''].filter(Boolean).join(' · ')
 }
 
-/** 优先级的上限（pool.MaxPriority），下限 0 */
+/** 优先级范围（pool.MinPriority～pool.MaxPriority），默认 0，越小越先用 */
+export const MIN_PRIORITY = -99
 export const MAX_PRIORITY = 99
 
 /** 出站身份的取值（auth.Product*，见 internal/upstream/identity.go）。桌面端是缺省，后端此时不返回 product */

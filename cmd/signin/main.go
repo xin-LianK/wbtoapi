@@ -95,6 +95,12 @@ func run(args []string, stdout, stderr io.Writer, up *upstream.Client) int {
 			skipN++
 			continue
 		}
+		if a.IsEnterprise() {
+			r.status, r.detail = "SKIP", "企业账号无签到体系"
+			rows = append(rows, r)
+			skipN++
+			continue
+		}
 
 		// 2 小时内过期的 token 先刷新
 		if a.NeedsRefresh(2 * time.Hour) {
@@ -120,7 +126,7 @@ func run(args []string, stdout, stderr io.Writer, up *upstream.Client) int {
 		case err == nil:
 			r.status = "OK"
 			okN++
-		case isAlready(err.Error()):
+		case upstream.IsAlreadyCheckin(err):
 			// DailyCheckin 已签到返回 code!=0 错误
 			r.status = "ALREADY"
 			r.detail = short(err.Error())
@@ -150,15 +156,6 @@ func run(args []string, stdout, stderr io.Writer, up *upstream.Client) int {
 	}
 	fmt.Fprintf(stdout, "\ntotal=%d ok=%d already=%d fail=%d skip=%d\n", len(rows), okN, alreadyN, failN, skipN)
 	return 0
-}
-
-// 已签判定：code 非 0 且含 "已签到"/"already"/"checkin" 等字样
-func isAlready(msg string) bool {
-	s := strings.ToLower(msg)
-	return strings.Contains(s, "已签到") ||
-		strings.Contains(s, "already") ||
-		strings.Contains(s, "checkin") ||
-		strings.Contains(s, "code=400")
 }
 
 func trunc(s string, n int) string {

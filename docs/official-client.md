@@ -6,7 +6,7 @@
 
 | 项 | 国内版 | 国际版 |
 |---|---|---|
-| 桌面端安装包 | WorkBuddy 5.13.1（macOS arm64，上游静态解包） | WorkBuddy AI 5.12.4（macOS arm64） |
+| 桌面端安装包 | WorkBuddy 5.13.1（macOS arm64，上游静态解包） | WorkBuddy AI 5.12.5（macOS arm64） |
 | 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.185.0（OpenAI SDK 7.39.0） | 2.181.0（OpenAI SDK 7.39.0） |
 | `applicationName`（product.json） | `WorkBuddy` | `workbuddy-ai` |
 
@@ -86,6 +86,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 - 两域的对话和联网搜索都发 `X-Agent-Runtime: local-agent`：国际版 5.9.4 的会话元数据同样放 `agentRuntime: local-agent`（`conversations.js` 和国内版相同）。
 - `X-Private-Data`：国际版换成 2.165.0 的算法，产品开关 `DefaultModelOptimizationOff` 在国际版包里是 `true`，没动过「模型优化」开关时个人号、企业号都发 `"true"`，和网关的默认相同，取值不用改，见[几类请求](#几类请求)里的对话。
 - 积分查询照 5.9.x 改了四处，见[积分与签到](#积分与签到)：付费包多了 BuddyOne 会员；国内版纯免费号不查付费包；版本档先看汇总的订阅包；汇总没查到时，同时有几个订阅档只算排在最前的一个。前三处国内版 5.9.3 里就有，1.8.0 对齐 5.9.3 时只比了请求头和上报，漏看了积分；第四处 5.9.3 只对国内版做，5.9.4 改成两域都做，体验包的两档也是 5.9.4 才排进去。另外，国际版的免费月包和礼包官方一直（5.8.3 起）当一次性的包显示，网关以前当刷新的包算到期，这次一起改了，见[积分包的到期时刻](#积分包的到期时刻)。
+- 5.12.4 → 5.12.5（2026-12-16）：只有国际版开放每日签到与版本号/上报指纹变化，请求头形状未变，详见[与国际版桌面端 5.12.5 的对照](#与国际版桌面端-5125-的对照国际版开放每日签到)。
 
 没变的：两个 UA 拦截器、请求框架的公共头、后台服务每次提问前加的头、上报事件的处理器、容量排队（`conversations.js` 和 `server.js` 里的两套都相同）。登录的几个函数（`fetchAuthState`、`loopGetToken`、`loopGetAccount`、`fetchAccounts`、`getAccountSnapshot`）从 5.8.3 到 5.9.x 也没变；签到的四个函数只多了产品开关 `DisableCheckin` 的判断（国际版是 `true`，官方国际版不签到，网关本来就对国际版跳过）。
 
@@ -162,6 +163,16 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 - 登录发起授权设备头（国内版 `5.13.1`）：`app/main/server.js` 注册了 `device-report` 出站头提供者，按正则命中 `/\/auth\/state$/`、`/\/auth-v2\/realms\/[^/]+\/signin\/[^/]+\/login$/` 与 `/\/auth\/sessions\/report$/` 时附加 `X-Device-Id`、`X-Channel-Device-Id`（同值的小写 UUID）与 `X-Device-Name`（`encodeURIComponent(deviceName.slice(0, 64))`）。网关对国内版 `POST /v2/plugin/auth/state` 附加这三项：设备 ID 由本次登录链路确定性派生的小写 UUID v4（`X-Device-Id` 与 `X-Channel-Device-Id` 同值），设备名用 `MacBook%20Pro`；`client_name="SaaS"` 旧行为不发，国际版 `5.12.4` 暂不发送。
 - 模型池限额业务码 `14024`：内置 CLI `2.185.0` 新增 `14024`（`UsageLimitExceededModelPool`），官方中文提示为「该模型已到达使用限额，请切换其他模型或联系企业管理员调整额度」。网关归为按模型限流（`ErrSoftRate` + `IsModelPoolLimit`），只冷却当前账号的该模型（`CooldownModel` / `CooldownSoftForModel`），不整号进出余额耗尽冷却。
 - 未确认：以上都只做了静态解包与离线单测，没有用真实账号在线回归 `X-Agent-Core`、`/auth/state` 设备头与 `14024` 响应（以及它的响应体是否带重置时间）；`5.13.1` 新增的远程设备会话接口 `/v2/plugin/auth/sessions/report`、`/v2/plugin/auth/sessions/heartbeat` 网关暂不接入。
+
+### 与国际版桌面端 5.12.5 的对照（国际版开放每日签到）
+
+2026-12-16 按上游（yreidev/workbuddy2api-panel）12-16 的实包核验记录对齐，本仓库没有重新解包；对象是国际版 `5.12.5.46571376`（macOS arm64，定向解包 `cli/product.json`、`cli/package.json` 与 `app.asar` 签到实现）：
+
+- 版本与构建信息：国际版桌面端升至 `5.12.5`、内置 CLI 保持 `2.181.0`，`applicationName` 仍是 `workbuddy-ai`，`commit` 更新为 `fa32a818e8923b79bf4e17240ef9391f9ed128cb`、`releaseDate` 更新为 `1797266313020`（`2026-12-14T16:38:33.020Z`）。网关的 `defaultClientVersionGlobal` / `desktopCommitGlobal` / `desktopReleaseDateGlobal` 跟着换；5.12.5 的 OpenAI SDK 分块与 Electron 版本未单独重抽。
+- 国际版开放每日签到：`cli/product.json` 的 `productFeatures.DisableCheckin` 由 `true` 改为 `false`，`UserGrowth` 仍为 `false`（成长任务、连登兑换仍仅国内版开放）。签到入口（定时签到、面板单号、登录、导入、`cmd/signin`、`login.sh`）对国际版个人号放开；企业号继续跳过。
+- 签到业务码与文案：`mapCheckinStatus` 将业务码 `1001` 映射为 `AlreadyClaimed`、`1002` 为 `NotEligible`、`1003` 为 `EventEnded`；响应除 `credit` 外亦含 `daily_credit`、`bonus_credit`、`cumulative_days`。2026-12-16 真实国际版个人免费号实测：`daily-checkin` 返回 `200`（`credit: 25`、`daily_credit: 25`、`bonus_credit: 0`）；同日重复签到返回 HTTP `400 {"code":10001,"msg":"今天已签到，请明天再来"}`。网关的 `IsAlreadyCheckin` 严格按顶层 `code=1001` 与 `0/10001/14001` 句首标点边界文案判定，`DailyCheckin` 支持 `daily_credit + bonus_credit` 回落。
+- 签到奖励包：新免费一次性包 `TCACA_code_053_E7ena9i4Ov`（`Buddy AI Check-in Bonus Credits`，`grantSource: "daily_checkin"`）已加入 `freePackageCodes` 与 `oneOffPackageCodes`。
+- 未确认：国际版企业号／付费号签到、国内版 5.13.1 是否同步下发 `TCACA_code_053_E7ena9i4Ov` 均未实测。
 
 ## 几类请求
 
@@ -270,20 +281,20 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 | 包 | 官方显示 | 网关算作废的时刻 |
 |---|---|---|
 | 每日免费包（`TCACA_code_001`） | 到期：`CycleEndTime` | `CycleEndTime` |
-| 一次性发放的包：活动包 `007`（签到、任务发的裂变包）、加油包 `009` / `038`、`029`、`030`、国际版加油包 `036`；国际版另有免费月包 `008`、礼包 `006` | 到期：`DeductionEndTime`，不显示刷新 | `DeductionEndTime`，缺失时依次用 `ExpiredTime`、`CycleEndTime`（同官方 `toExpiredCreditPackage`） |
+| 一次性发放的包：活动包 `007`（签到、任务发的裂变包）、加油包 `009` / `038`、`029`、`030`、国际版加油包 `036`、国际版签到奖励包 `053`；国际版另有免费月包 `008`、礼包 `006` | 到期：`DeductionEndTime`，不显示刷新 | `DeductionEndTime`，缺失时依次用 `ExpiredTime`、`CycleEndTime`（同官方 `toExpiredCreditPackage`） |
 | 其余（订阅、体验类：`002`、`003`、`005`、`023`、`026`、`027`、`028`、`035`、国际版 Bonus Pack `037`、`039`、`040`、`043`，以及国内版的 `008`、`006`） | 刷新：`CycleEndTime` | `CycleEndTime`，缺失时同上回落 |
 
 - 刷新的包按「刷新时没用完的作废」算，会不会结转未确认；
 - 2026-10-01 实测上游按 `DeductionEndTime` 先到期先扣（两个号一致）；
 - 1.8.0 及以前，面板「检查」一律先读 `DeductionEndTime`（订阅、体验类包会显示成好几年后到期），快照和快过期加权一律读 `CycleEndTime`，两边对不上；国际版的 `008`、`006` 也当刷新的包算。
 
-签到照官方先查状态再签（`AuthService` 的 `getCheckinStatus`、`claimDailyCheckin`，头见上文）：`POST /v2/billing/meter/checkin-activity-status`，活动没开（`active` 为假）就不签，今天已签（`today_checked_in`）也不签；状态查不到时照常签，再 `POST /v2/billing/meter/daily-checkin`。产品开关 `DisableCheckin` 为真（国际版）时官方两条都不发，网关的签到同样跳过国际版号。
+签到照官方先查状态再签（`AuthService` 的 `getCheckinStatus`、`claimDailyCheckin`，头见上文）：`POST /v2/billing/meter/checkin-activity-status`，活动没开（`active` 为假）就不签，今天已签（`today_checked_in`）也不签；状态查不到时照常签，再 `POST /v2/billing/meter/daily-checkin`。国际版自桌面端 `5.12.5` 起将 `productFeatures.DisableCheckin` 改为 `false`，现与国内版个人号共用同一套先查后签流程（按账号域走各自 `billingBase`）；企业号仍跳过签到，国际版成长任务 / 连登兑换因 `UserGrowth: false` 仍跳过。
 
 ### 积分获取的积分数
 
 面板「积分获取」逐笔记的积分数都取官方回应里的值，读法如下：
 
-- 签到：`daily-checkin` 回应 `data.credit`。官方桌面端 5.9.3（`app/main/account.js` 的 `checkin()`）同样读 `credit`、`streak_days`、`is_streak_day`，缺了当 0；没给积分数的一次不记。
+- 签到：`daily-checkin` 回应 `data.credit`（2026-12-16 实测国际版 5.12.5 另带 `daily_credit` / `bonus_credit`，`credit` 为 0 时回落 `daily_credit + bonus_credit`）。官方桌面端 5.9.3（`app/main/account.js` 的 `checkin()`）同样读 `credit`、`streak_days`、`is_streak_day`，缺了当 0；没给积分数的一次不记。
 - 成长任务领奖（网页、小程序两种）：`data.credit`，`already_claimed` 为真的不记；只给成长值（`energy`）的不记。
 - 积分补偿：领取回应的 `credit`，没带就用补偿状态里的 `credit_num`。
 - 猫猫旅行：`data.reward_credit`；新手礼包：`data.credit`。
@@ -477,7 +488,7 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 
 国际版 `product.json` 里有这几项（5.8.4、5.9.4 都有），国内版都没开：
 
-- `DisableCheckin: true`、`UserGrowth: false`：国际版没有签到和成长任务，网关对国际版账号也都跳过；
+- `DisableCheckin: true`、`UserGrowth: false`（`5.9.4`–`5.12.4`）：当时国际版未开放签到与成长任务；自国际版 `5.12.5` 起 `DisableCheckin` 已改为 `false`（已放开签到），`UserGrowth` 仍为 `false`（成长任务仍跳过）；
 - `DisableActivityBanner: true`；
 - `DefaultModelOptimizationOff: true`：5.8.4 内置的 2.161.0 不读它，5.9.4 内置的 2.165.0 起影响 `X-Private-Data`。
 
