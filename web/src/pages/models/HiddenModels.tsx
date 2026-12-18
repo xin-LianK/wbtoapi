@@ -9,7 +9,7 @@ import { Button, Tag, TagGroup, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
 import { toastError } from '../../lib/hooks'
-import { addHiddenModel, hiddenFromConfig } from '../../lib/models'
+import { addHiddenModel, hiddenFromConfig, hiddenModelSet } from '../../lib/models'
 import { qk, useConfig, useModels } from '../../lib/queries'
 import type { SaveConfigResp } from '../../lib/types'
 import { Loaded } from '../../components/Feedback'
@@ -41,6 +41,9 @@ function HiddenForm({ saved }: { saved: string[] }) {
   const models = useModels()
   const ids = useMemo(() => (models.data?.models || []).map((m) => m.id), [models.data])
   const [list, setList] = useState(saved)
+  // 已隐藏的模型不再出现在下拉候选里（裸名按两域都藏处理，口径同 hiddenModelSet）
+  const hidden = useMemo(() => hiddenModelSet(list), [list])
+  const availableIds = useMemo(() => ids.filter((id) => !hidden.has(id)), [ids, hidden])
   const [text, setText] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -77,7 +80,7 @@ function HiddenForm({ saved }: { saved: string[] }) {
       <div className="flex flex-wrap items-end gap-2">
         <ModelComboBox
           aria-label="添加要隐藏的模型"
-          ids={ids}
+          ids={availableIds}
           inputValue={text}
           onInputChange={setText}
           placeholder="从目录选（带域前缀），或手填不带前缀的名字"
