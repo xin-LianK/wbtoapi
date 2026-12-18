@@ -215,7 +215,7 @@ type Config struct {
 		// 请求前两段对调（applicationName 国内版 WorkBuddy、国际版 workbuddy-ai）。
 		UserAgent string `json:"user_agent"`
 		// ClientVersion 桌面端版本（UA 的版本段与 X-IDE-Version），两域共用一个值。
-		// 空 = 内置默认：国内版 5.13.1、国际版 5.12.5（官方安装包）。
+		// 空 = 内置默认：国内版 5.13.2、国际版 5.12.5（官方安装包）。
 		ClientVersion string `json:"client_version"`
 		// CliVersion 出站 UA 中 `CLI/<ver>` 段与 harnessMetadata 的版本。空 = 内置默认：国内版 2.185.0、国际版 2.181.0
 		// （两域桌面端内置的 CLI）。

@@ -17,15 +17,16 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
 
-// 官方取值依据：WorkBuddy 桌面端安装包（国内版 WorkBuddy 5.13.1、内置 CLI @tencent-ai/codebuddy-code
+// 官方取值依据：WorkBuddy 桌面端安装包（国内版 WorkBuddy 5.13.2、内置 CLI @tencent-ai/codebuddy-code
 // 2.185.0；国际版 WorkBuddy AI 5.12.5、内置 CLI 2.181.0）。对话、刷新令牌、模型目录由内置
 // CLI 发；积分、签到、成长任务、旅行、上报由桌面端后台服务发。两者用同一套请求框架，UA 段序不同。
 const (
 	// defaultClientVersionCN / defaultClientVersionGlobal 两域桌面端版本（UA、X-IDE-Version 与 X-Client-Version）。
 	// config upstream.client_version 可覆盖（两域共用一个值，空 = 内置默认）。
-	// 国内版 5.13.1 与内置 CLI 2.185.0 是 2026-12-14 上游按 macOS arm64 5.13.1.46203104 静态解包核对；
+	// 国内版 5.13.2 与内置 CLI 2.185.0 是 2026-12-18 本机安装包（Windows 5.13.2）核对，头形状与 5.13.1
+	// （12-14 上游按 macOS arm64 5.13.1.46203104 静态解包）一致；
 	// 国际版 5.12.5 是 macOS arm64 稳定包 5.12.5.46571376（12-14 构建，12-16 上游定向解包核对）。
-	defaultClientVersionCN     = "5.13.1"
+	defaultClientVersionCN     = "5.13.2"
 	defaultClientVersionGlobal = "5.12.5"
 	// defaultCliVersionCN / defaultCliVersionGlobal 两域桌面端内置 CLI 的版本（UA 的 `CLI/<ver>` 段与
 	// extra_vars.harnessMetadata.harnessVersion）。config upstream.cli_version 可覆盖（两域共用一个值，空 = 内置默认）。
@@ -87,7 +88,7 @@ func applicationNameFor(a *auth.Auth) string {
 
 // defaultCLIUA 内置 CLI 的 UA（UserAgentHttpInterceptor）：
 // `<platform>/<ver> <applicationName>/<ver> CLI/<cli>`，platform 由桌面端固定传 "WorkBuddy"。
-// 国内版 `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`，国际版 `WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`。
+// 国内版 `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0`，国际版 `WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`。
 func (c *Client) defaultCLIUA(a *auth.Auth) string {
 	v := c.clientVersion(a)
 	return "WorkBuddy/" + v + " " + applicationNameFor(a) + "/" + v + " CLI/" + c.cliVersion(a)
@@ -97,7 +98,7 @@ func (c *Client) defaultCLIUA(a *auth.Auth) string {
 // `<applicationName>/<ver> <platform>/<ver> CLI/<cli>`。后台服务的 platform 取产品配置的
 // applicationName（WorkbuddyClientInfoProvider.initClientInfo）：桌面端只给内置 CLI 的进程设
 // CLIENT_INFO_PLATFORM=WorkBuddy，后台服务的子进程环境里没有（buildDaemonProcessEnv），所以两段都是
-// 应用名。国内版 `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0`，和 CLI 的 UA 一样；国际版
+// 应用名。国内版 `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0`，和 CLI 的 UA 一样；国际版
 // `workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`。2026-10-31 读 5.8.3、5.9.4 安装包核对，
 // 11-26 随国际版 5.11.7 复读、12-06 随国内版 5.12.3 复读（UA 段序未变），12-14 随国内版 5.13.1 / 国际版 5.12.4 复核、12-16 随国际版 5.12.5 复核（段序未变），同类项目 misakano7545/workbuddy2api-panel 的真机抓包也是这样；1.8.0 及以前国际版第二段发的是 WorkBuddy。
 func (c *Client) defaultDaemonUA(a *auth.Auth) string {
@@ -359,7 +360,7 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	}
 }
 
-// desktopProfile 当前用桌面端（5.13.1 / 5.12.5）形态；显式 "legacy" 回到旧形态（回滚对照用）。
+// desktopProfile 当前用桌面端（5.13.2 / 5.12.5）形态；显式 "legacy" 回到旧形态（回滚对照用）。
 func (c *Client) desktopProfile() bool {
 	return !strings.EqualFold(strings.TrimSpace(c.Profile), "legacy")
 }

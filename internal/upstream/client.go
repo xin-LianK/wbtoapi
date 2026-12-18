@@ -952,7 +952,7 @@ type Client struct {
 
 	// CacheRetention 出站对话请求体补 cache_retention 的规则（config upstream.cache_retention 与
 	// cache_retention_models）。nil / 零值 = 不补，这是默认：官方 2.176.0 起对非自定义模型补 long，
-	// 网关现在两域 UA 分别报 5.13.1 / 5.12.5（内置 CLI 2.185.0 / 2.181.0），不补是刻意的偏差（1 小时缓存在部分模型上写入更贵）；补的时候
+	// 网关现在两域 UA 分别报 5.13.2 / 5.12.5（内置 CLI 2.185.0 / 2.181.0），不补是刻意的偏差（1 小时缓存在部分模型上写入更贵）；补的时候
 	// 只按模型白名单放行。面板保存热改，chat 热路径并发读，用 atomic.Pointer 换整份策略。
 	CacheRetention atomic.Pointer[CacheRetentionPolicy]
 

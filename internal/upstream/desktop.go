@@ -62,14 +62,14 @@ const (
 // 不受 user_agent 覆盖影响（同以前）。
 func (c *Client) desktopUA(a *auth.Auth) string { return c.defaultDaemonUA(a) }
 
-// 两域桌面端安装包 cli/product.json 的 commit 与 date（毫秒）：国内版 5.13.1、国际版
+// 两域桌面端安装包 cli/product.json 的 commit 与 date（毫秒）：国内版 5.13.2、国际版
 // 5.12.5。上报事件按账号所在的域取：任务中心只对国内版个人号开放，每日活跃上报两域都发。配了
-// client_version 时版本号跟着变，这两项不变。国内版 5.13.1 是 macOS arm64 5.13.1.46203104
-// （CLI 2.185.0，12-14 上游静态解包核对）；国际版 5.12.5.46571376（12-14 构建，12-16 上游定向
+// client_version 时版本号跟着变，这两项不变。国内版 5.13.2 取自本机安装包 cli/product.json
+// （CLI 2.185.0，2026-12-18 核对）；国际版 5.12.5.46571376（12-14 构建，12-16 上游定向
 // 解包核对）。
 const (
-	desktopCommitCN          = "61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b"
-	desktopReleaseDateCN     = int64(1796898039985) // 2026-12-10T10:20:39.985Z
+	desktopCommitCN          = "396a5079cb16c7d9d49ab5d5883f41eebff8c92c"
+	desktopReleaseDateCN     = int64(1797426483995) // 2026-12-16T13:08:03.995Z
 	desktopCommitGlobal      = "fa32a818e8923b79bf4e17240ef9391f9ed128cb"
 	desktopReleaseDateGlobal = int64(1797266313020) // 2026-12-14T16:38:33.020Z
 )

@@ -6,7 +6,7 @@
 
 | 项 | 国内版 | 国际版 |
 |---|---|---|
-| 桌面端安装包 | WorkBuddy 5.13.1（macOS arm64，上游静态解包） | WorkBuddy AI 5.12.5（macOS arm64） |
+| 桌面端安装包 | WorkBuddy 5.13.2（本机 Windows 安装包，头形状同 5.13.1 上游静态解包） | WorkBuddy AI 5.12.5（macOS arm64） |
 | 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.185.0（OpenAI SDK 7.39.0） | 2.181.0（OpenAI SDK 7.39.0） |
 | `applicationName`（product.json） | `WorkBuddy` | `workbuddy-ai` |
 
@@ -86,6 +86,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 - 两域的对话和联网搜索都发 `X-Agent-Runtime: local-agent`：国际版 5.9.4 的会话元数据同样放 `agentRuntime: local-agent`（`conversations.js` 和国内版相同）。
 - `X-Private-Data`：国际版换成 2.165.0 的算法，产品开关 `DefaultModelOptimizationOff` 在国际版包里是 `true`，没动过「模型优化」开关时个人号、企业号都发 `"true"`，和网关的默认相同，取值不用改，见[几类请求](#几类请求)里的对话。
 - 积分查询照 5.9.x 改了四处，见[积分与签到](#积分与签到)：付费包多了 BuddyOne 会员；国内版纯免费号不查付费包；版本档先看汇总的订阅包；汇总没查到时，同时有几个订阅档只算排在最前的一个。前三处国内版 5.9.3 里就有，1.8.0 对齐 5.9.3 时只比了请求头和上报，漏看了积分；第四处 5.9.3 只对国内版做，5.9.4 改成两域都做，体验包的两档也是 5.9.4 才排进去。另外，国际版的免费月包和礼包官方一直（5.8.3 起）当一次性的包显示，网关以前当刷新的包算到期，这次一起改了，见[积分包的到期时刻](#积分包的到期时刻)。
+- 5.13.1 → 5.13.2（2026-12-18）：只有桌面端版本与上报指纹变化（`cli/product.json` 的 `commit` 更新为 `396a5079cb16c7d9d49ab5d5883f41eebff8c92c`、`date` 更新为 `2026-12-16T13:08:03.995Z`），内置 CLI 仍 `2.185.0`，请求头形状与 5.13.1 相同（watch 对比 9 处漂移全在端点/事件）。
 - 5.12.4 → 5.12.5（2026-12-16）：只有国际版开放每日签到与版本号/上报指纹变化，请求头形状未变，详见[与国际版桌面端 5.12.5 的对照](#与国际版桌面端-5125-的对照国际版开放每日签到)。
 
 没变的：两个 UA 拦截器、请求框架的公共头、后台服务每次提问前加的头、上报事件的处理器、容量排队（`conversations.js` 和 `server.js` 里的两套都相同）。登录的几个函数（`fetchAuthState`、`loopGetToken`、`loopGetAccount`、`fetchAccounts`、`getAccountSnapshot`）从 5.8.3 到 5.9.x 也没变；签到的四个函数只多了产品开关 `DisableCheckin` 的判断（国际版是 `true`，官方国际版不签到，网关本来就对国际版跳过）。

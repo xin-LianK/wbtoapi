@@ -14,7 +14,7 @@ import (
 
 // TestChatHeadersOfficialShape chat 出站头对齐官方 CLI 的对话请求（10-19 生产逐项实测）：
 // 该带的都带，官方对话请求里没有的一个都不带；企业号加 X-Enterprise-Id 与同值的 X-Tenant-Id；
-// 两域（国内版 5.13.1 / CLI 2.185.0、国际版 5.12.5 / CLI 2.181.0）都带 X-Agent-Runtime: local-agent；
+// 两域（国内版 5.13.2 / CLI 2.185.0、国际版 5.12.5 / CLI 2.181.0）都带 X-Agent-Runtime: local-agent；
 // 国内版另带 X-Agent-Core: agent-cli。
 func TestChatHeadersOfficialShape(t *testing.T) {
 	auth.SetGlobalEnabled(true)
