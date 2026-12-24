@@ -59,6 +59,9 @@ type TokenUsageDelta struct {
 	LatencyMs           int64
 	HasTokensPerSecond  bool
 	TokensPerSecond     float64
+	// 思考 token（上游 completion_tokens_details.reasoning_tokens），仅 usage 统计用，pool 不累计。
+	HasReasoningTokens bool
+	ReasoningTokens    int64
 }
 
 // ExpiryBucket 单个自然日到期的积分合计（面板「到期提醒」快照用）。

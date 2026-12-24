@@ -19,6 +19,7 @@ import { MixBar, Panel, Stat } from '../../components/Panel'
 import { TabbedPage } from '../../components/TabbedPage'
 import { TimeRangePicker } from '../../components/TimeRangePicker'
 import { CreditHistory } from './CreditHistory'
+import { ModelStats } from './ModelStats'
 
 const pct = (v: number | null) => (v == null ? '—' : v.toFixed(1) + '%')
 /** 服务端回显的时刻（本地时间 RFC3339）→ 「2026-09-30 09:00」 */
@@ -67,6 +68,11 @@ export function UsagePage() {
       }
       tabs={[
         { id: 'overview', label: '总览', content: overview },
+        {
+          id: 'models',
+          label: '模型统计',
+          content: d ? <ModelStats data={d} /> : <Panel title="模型统计"><Loaded query={query} rows={6}>{() => <Empty title="暂无数据" />}</Loaded></Panel>,
+        },
         {
           id: 'breakdown',
           label: '明细',

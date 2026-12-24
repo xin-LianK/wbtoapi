@@ -3,7 +3,7 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/linguo2625469/workbuddy2api-panel
 
 import { describe, expect, it } from 'vitest'
-import { chartPoints, chartStats, dayBoundaries, minGap, nearestTicks, parsePointTime, share } from './usage'
+import { chartPoints, chartStats, creditExchangeText, dayBoundaries, minGap, nearestTicks, parsePointTime, share } from './usage'
 import type { UsagePoint } from './types'
 
 const pt = (t: string, scope: 'hour' | 'day', p: number, c: number): UsagePoint => ({
@@ -39,5 +39,17 @@ describe('usage chart', () => {
     expect(chartStats([])).toBeNull()
     expect(share(1, 4)).toBe(25)
     expect(share(1, 0)).toBeNull()
+  })
+
+  it('积分换算正反比文案与无样本兜底', () => {
+    expect(creditExchangeText(4.5, 2760000, 276)).toEqual({
+      main: '≈ 4.5 积分 / 百万 Token',
+      sub: '≈ 222,222.2 Token / 积分 · 276 扣分样本',
+    })
+    expect(creditExchangeText(0, 2760000, 276)).toEqual({
+      main: '≈ 0 积分 / 百万 Token',
+      sub: '276 扣分样本',
+    })
+    expect(creditExchangeText(4.5, 0, 0)).toEqual({ main: '—', sub: '0 扣分样本' })
   })
 })

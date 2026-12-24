@@ -48,9 +48,9 @@ const (
 )
 
 // fileVersion 是 usage.json 的当前格式版本。版本 2 增加积分观测字段，版本 3
-// 增加模型生效倍率分区，版本 4 增加前缀缓存命中/未命中累计，版本 5 增加密钥维度；
-// 旧版本缺失字段按零值加载，旧数据不会丢弃。
-const fileVersion = 5
+// 增加模型生效倍率分区，版本 4 增加前缀缓存命中/未命中累计，版本 5 增加密钥维度，
+// 版本 6 增加思考 token 累计；旧版本缺失字段按零值加载，旧数据不会丢弃。
+const fileVersion = 6
 
 // bucket 一个 (时间片, realm, uid, model, rate, 密钥) 的累计量。
 // JSON 字段名刻意取短，因为桶数量会随时间增长。
@@ -75,6 +75,7 @@ type bucket struct {
 	CRT   int64   `json:"ct,omitempty"` // 同时具备 credit 与 token 的 Token 合计
 	CH    int64   `json:"ch,omitempty"` // 前缀缓存命中 token 累计（上游回该维度才累计）
 	CM    int64   `json:"cm,omitempty"` // 前缀缓存未命中 token 累计
+	RT    int64   `json:"rt,omitempty"` // 思考 token 累计（上游回 reasoning_tokens 才累计）
 }
 
 // file 落盘结构。
@@ -162,6 +163,9 @@ type Delta struct {
 	HasCacheTokens  bool
 	CacheHitTokens  int64
 	CacheMissTokens int64
+	// ReasoningTokens 思考 token 累计（上游回 completion_tokens_details.reasoning_tokens 才累计）。
+	HasReasoning    bool
+	ReasoningTokens int64
 	LatencyMs       int64
 	HasLatency      bool
 	TokensPerSecond float64
@@ -235,6 +239,9 @@ func (r *Recorder) Add(now time.Time, realm, uid, model string, d Delta, ok bool
 		b.CH += d.CacheHitTokens
 		b.CM += d.CacheMissTokens
 	}
+	if d.HasReasoning {
+		b.RT += d.ReasoningTokens
+	}
 	if d.HasLatency {
 		b.LatMs += d.LatencyMs
 		b.LatN++
@@ -296,6 +303,7 @@ func (r *Recorder) Rollup(now time.Time) {
 			dst.CRT += src.CRT
 			dst.CH += src.CH
 			dst.CM += src.CM
+			dst.RT += src.RT
 		}
 		delete(r.buckets, m.from)
 	}
@@ -468,6 +476,7 @@ type Agg struct {
 	CacheHitTokens     int64   `json:"cache_hit_tokens,omitempty"`
 	CacheMissTokens    int64   `json:"cache_miss_tokens,omitempty"`
 	CacheHitRate       float64 `json:"cache_hit_rate,omitempty"`
+	ReasoningTokens    int64   `json:"reasoning_tokens"`
 	AvgLatencyMs       float64 `json:"avg_latency_ms"`
 	AvgTPS             float64 `json:"avg_tokens_per_second"`
 }
@@ -493,6 +502,7 @@ func (g *aggAcc) add(b *bucket) {
 	g.CreditTokens += b.CRT
 	g.CacheHitTokens += b.CH
 	g.CacheMissTokens += b.CM
+	g.ReasoningTokens += b.RT
 	g.latSum += b.LatMs
 	g.latSamples += b.LatN
 	g.tpsSum += b.TPS

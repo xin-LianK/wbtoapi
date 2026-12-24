@@ -187,6 +187,32 @@ func hasUsageCacheField(usage map[string]any) bool {
 	return false
 }
 
+// UsageReasoningTokens 返回思考 token 数（OpenAI 写在 completion_tokens_details.reasoning_tokens，
+// 部分上游放顶层 reasoning_tokens）。0 是合法观测；字段不存在或不是非负数值时 ok=false。
+func UsageReasoningTokens(usage map[string]any) (float64, bool) {
+	if usage == nil {
+		return 0, false
+	}
+	for _, path := range []struct{ section, key string }{
+		{"completion_tokens_details", "reasoning_tokens"},
+		{"output_tokens_details", "reasoning_tokens"},
+		{"", "reasoning_tokens"},
+	} {
+		var m map[string]any = usage
+		if path.section != "" {
+			details, ok := usage[path.section].(map[string]any)
+			if !ok {
+				continue
+			}
+			m = details
+		}
+		if n, ok := usageNumber(m, path.key); ok && n >= 0 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
 // usageNumber 从 usage 顶层取数值字段（JSON 数字可能是 float64 / json.Number 形态）。
 func usageNumber(usage map[string]any, key string) (float64, bool) {
 	v, ok := usage[key]

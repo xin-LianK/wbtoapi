@@ -139,7 +139,10 @@ type chatStatsReader struct {
 	hasCache  bool
 	cacheHit  int64
 	cacheMiss int64
-	pend      []byte // 已读未返回的行缓存
+	// 思考 token（末帧 usage 的 reasoning_tokens），上游给了才累计。
+	hasReasoning    bool
+	reasoningTokens int64
+	pend            []byte // 已读未返回的行缓存
 }
 
 // newChatStatsReaderSince 以 since 为 TTFB 计时起点（通常是请求进入 handler 的时刻）。
@@ -171,6 +174,8 @@ func (s *chatStatsReader) Usage() pool.TokenUsageDelta {
 		CompletionTokens:    int64(s.completionTokens),
 		HasTotalTokens:      s.hasTotalTokens,
 		TotalTokens:         int64(s.totalTokens),
+		HasReasoningTokens:  s.hasReasoning,
+		ReasoningTokens:     s.reasoningTokens,
 	}
 }
 
@@ -236,6 +241,9 @@ func (s *chatStatsReader) parseSSELine(line string) {
 	if json.Unmarshal(chunk.Usage, &m) == nil {
 		if hit, miss, ok := upstream.UsageCacheTokens(m); ok {
 			s.hasCache, s.cacheHit, s.cacheMiss = true, int64(hit), int64(miss)
+		}
+		if rt, ok := upstream.UsageReasoningTokens(m); ok {
+			s.hasReasoning, s.reasoningTokens = true, int64(rt)
 		}
 	}
 }
@@ -365,6 +373,9 @@ func usageDeltaFromResponse(resp map[string]any) pool.TokenUsageDelta {
 	}
 	if n, ok := read("total_tokens"); ok {
 		delta.HasTotalTokens, delta.TotalTokens = true, n
+	}
+	if rt, ok := upstream.UsageReasoningTokens(u); ok {
+		delta.HasReasoningTokens, delta.ReasoningTokens = true, int64(rt)
 	}
 	return delta
 }

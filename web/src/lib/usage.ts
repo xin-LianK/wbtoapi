@@ -85,3 +85,15 @@ export function share(part?: number | null, total?: number | null): number | nul
   const t = Number(total || 0)
   return t ? Math.max(0, Math.min(100, Number(part || 0) / t * 100)) : null
 }
+
+const trimZeros = (s: string) => (s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s)
+
+/** 模型积分换算两行文案：「≈ 4.465 积分 / 百万 Token」「≈ 223,943.7 Token / 积分 · 276 扣分样本」。无有效样本不伪造比例。 */
+export function creditExchangeText(creditsPer1M?: number | null, creditTokens?: number | null, creditSamples?: number | null): { main: string; sub: string } {
+  const per1M = Number(creditsPer1M || 0), tokens = Number(creditTokens || 0), samples = Number(creditSamples || 0)
+  if (!samples || !tokens || !Number.isFinite(per1M)) return { main: '—', sub: `${samples} 扣分样本` }
+  const sub = per1M > 0
+    ? `≈ ${(1e6 / per1M).toLocaleString('en-US', { maximumFractionDigits: 1 })} Token / 积分 · ${samples} 扣分样本`
+    : `${samples} 扣分样本`
+  return { main: `≈ ${trimZeros(per1M.toFixed(4))} 积分 / 百万 Token`, sub }
+}

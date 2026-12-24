@@ -262,6 +262,8 @@ export interface UsageAgg {
   /** 上游前缀缓存命中 / 未命中 token（上游返回了这一项才累计） */
   cache_hit_tokens?: number
   cache_miss_tokens?: number
+  /** 思考 token 累计（上游回 reasoning_tokens 才累计；仅本次升级后的新请求计入） */
+  reasoning_tokens?: number
   avg_latency_ms: number
   avg_tokens_per_second: number
 }

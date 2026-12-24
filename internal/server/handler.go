@@ -1066,6 +1066,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				HasCacheTokens:   st.hasCache,
 				CacheHitTokens:   st.cacheHit,
 				CacheMissTokens:  st.cacheMiss,
+				HasReasoning:     delta.HasReasoningTokens,
+				ReasoningTokens:  delta.ReasoningTokens,
 				ModelRate:        rate,
 				LatencyMs:        delta.LatencyMs,
 				HasLatency:       delta.HasLatencyMs,
