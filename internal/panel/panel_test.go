@@ -526,13 +526,13 @@ func TestPanelAccountCheckin(t *testing.T) {
 		glb := taskTestAuth("g1", "国际号")
 		glb.Domain = "www.workbuddy.ai"
 		p.cfg.Pool.Add(glb)
-		up.on(http.MethodPost, autoBillingHost, upstreamtest.CheckinPath, "", autoOK(autoEnvelope(`{"credit":25}`)))
+		up.on(http.MethodPost, autoBillingHost, upstreamtest.CheckinPath, "windows", autoOK(autoEnvelope(`{"credit":25}`)))
 		up.on(http.MethodPost, autoBillingHost, upstreamtest.FreePath, "", autoOK(loginResourceBody(475, 480)))
 		resp := autoDecode(t, postJSON(t, p, "/panel/api/accounts/g1/checkin", ``))
 		if resp["checkin_done"] != true || resp["credits"] != float64(475) {
 			t.Fatalf("国际版号结果不对: %v", resp)
 		}
-		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, upstreamtest.CheckinPath, "")); got != 1 {
+		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, upstreamtest.CheckinPath, "windows")); got != 1 {
 			t.Fatalf("国际版个人号应签到 1 次，实际 %d", got)
 		}
 	})

@@ -467,7 +467,7 @@ func TestLoginPollGlobalSuccess(t *testing.T) {
 	loginRouteAccount(up, loginGlobalHost, `{"uid":"u-glb","nickname":"国际号"}`)
 	up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":200}`))
 	up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoOK(autoEnvelope("{}")))
-	up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "", autoOK(autoEnvelope(`{"credit":25}`)))
+	up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "windows", autoOK(autoEnvelope(`{"credit":25}`)))
 	up.on(http.MethodPost, loginGlobalHost, resourcePathGlobal, "", autoOK(loginResourceBody(88, 100)))
 	seedLogin(p, "st-glb", "global")
 
@@ -480,7 +480,7 @@ func TestLoginPollGlobalSuccess(t *testing.T) {
 	if got := len(up.requestsTo(http.MethodPost, autoBillingHost, checkinPathCN, "")); got != 0 {
 		t.Fatalf("国际版不应打到 CN 签到端点，实际 %d 次", got)
 	}
-	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "")); got != 1 {
+	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "windows")); got != 1 {
 		t.Fatalf("国际版应签到 1 次，实际 %d 次", got)
 	}
 	if st := mustStatus(t, p, "u-glb"); !st.CheckinDone {
@@ -527,7 +527,7 @@ func TestLoginPollAuxFailures(t *testing.T) {
 		loginRouteAccount(up, loginGlobalHost, `{"uid":"u-glb","nickname":"国际号"}`)
 		up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":1,"msg":"register boom"}`))
 		up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoFail(400, `{"code":400,"msg":"trial boom"}`))
-		up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "", autoOK(autoEnvelope(`{"credit":25}`)))
+		up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "windows", autoOK(autoEnvelope(`{"credit":25}`)))
 		up.on(http.MethodPost, loginGlobalHost, resourcePathGlobal, "", autoOK(loginResourceBody(88, 100)))
 		seedLogin(p, "st-glb", "global")
 
@@ -544,7 +544,7 @@ func TestLoginPollAuxFailures(t *testing.T) {
 		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, checkinPathCN, "")); got != 0 {
 			t.Fatalf("国际版不应打到 CN 签到端点，实际 %d 次", got)
 		}
-		if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "")); got != 1 {
+		if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "windows")); got != 1 {
 			t.Fatalf("国际版注册/trial 失败后仍应尝试签到 1 次，实际 %d 次", got)
 		}
 	})
