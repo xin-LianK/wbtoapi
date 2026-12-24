@@ -10,6 +10,7 @@ package upstream
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,5 +171,77 @@ func TestUserResourceDetailedRetriesTransient500(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(&calls); n != 2 {
 		t.Fatalf("calls=%d want 2（1 次失败 + 1 次重试）", n)
+	}
+}
+
+// 国际版签到（状态查询 + 签到）带桌面端抓包的 Electron UA 与 X-Client-* 三件套；
+// 国内版保持 AuthService 的 axios UA，不出现 X-Client-* 头。
+func TestDailyCheckinHeadersByRealm(t *testing.T) {
+	auth.SetGlobalEnabled(true)
+	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
+
+	var globalStatus, globalCheckin http.Header
+	g := &Client{
+		HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case checkinStatusPath:
+				globalStatus = r.Header.Clone()
+				return jsonResp(200, `{"code":0,"data":{"active":true,"today_checked_in":false}}`), nil
+			case dailyCheckinPath:
+				globalCheckin = r.Header.Clone()
+				return jsonResp(200, `{"code":0,"data":{"credit":25}}`), nil
+			}
+			return nil, errors.New("unexpected path " + r.URL.Path)
+		})},
+		GlobalEnabled:     true,
+		BillingBaseGlobal: "https://global.example",
+	}
+	if err := g.DailyCheckin(&auth.Auth{UID: "g1", AccessToken: "at", Domain: "www.workbuddy.ai"}); err != nil {
+		t.Fatalf("global DailyCheckin err=%v", err)
+	}
+	for name, h := range map[string]http.Header{"status": globalStatus, "checkin": globalCheckin} {
+		if h == nil {
+			t.Fatalf("global %s request not made", name)
+		}
+		ua := h.Get("User-Agent")
+		if !strings.HasPrefix(ua, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)") ||
+			!strings.Contains(ua, "WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3") {
+			t.Errorf("global %s UA=%q", name, ua)
+		}
+		if h.Get("X-Client-Version") != "5.12.5" || h.Get("X-Client-Platform") != "windows" ||
+			h.Get("X-Client-Product") != "workbuddy-ai" {
+			t.Errorf("global %s client headers=%v", name, h)
+		}
+		if h.Get("X-User-Id") != "g1" || h.Get("X-Domain") != "www.workbuddy.ai" ||
+			h.Get("Authorization") != "Bearer at" {
+			t.Errorf("global %s identity headers missing: %v", name, h)
+		}
+	}
+
+	var cnStatus http.Header
+	c := &Client{
+		HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case checkinStatusPath:
+				cnStatus = r.Header.Clone()
+				return jsonResp(200, `{"code":0,"data":{"active":true}}`), nil
+			case dailyCheckinPath:
+				return jsonResp(200, `{"code":0,"data":{}}`), nil
+			}
+			return nil, errors.New("unexpected path " + r.URL.Path)
+		})},
+		BillingBaseCN: "https://billing.example",
+	}
+	if err := c.DailyCheckin(&auth.Auth{UID: "c1", AccessToken: "at", Domain: "www.codebuddy.cn"}); err != nil {
+		t.Fatalf("cn DailyCheckin err=%v", err)
+	}
+	if cnStatus == nil {
+		t.Fatal("cn status request not made")
+	}
+	if cnStatus.Get("User-Agent") != axiosUserAgent {
+		t.Errorf("cn UA=%q want %q", cnStatus.Get("User-Agent"), axiosUserAgent)
+	}
+	if cnStatus.Get("X-Client-Version") != "" || cnStatus.Get("X-Client-Product") != "" {
+		t.Errorf("cn 不应带 X-Client-* 头: %v", cnStatus)
 	}
 }

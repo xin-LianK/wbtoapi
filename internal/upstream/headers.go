@@ -764,6 +764,38 @@ func (c *Client) authServiceHeaders(req *http.Request, a *auth.Auth) {
 	}
 }
 
+// 国际版签到桌面端画像：2026-12-16 官方 WorkBuddy AI 5.12.5 国际版抓包（ithtelab/workbuddy-manager
+// 同源记录）。版本号、Chrome、Electron 必须成套用——单独换版本号会拼出「旧版本 + 新内核」的矛盾指纹。
+const (
+	globalCheckinClientVersion   = "5.12.5"
+	globalCheckinChromeVersion   = "138.0.7204.251"
+	globalCheckinElectronVersion = "37.10.3"
+)
+
+// globalCheckinUA 国际版签到的完整 Electron 桌面 UA（Windows 形态，抓包原值）。
+func globalCheckinUA() string {
+	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+		"WorkBuddyAI/" + globalCheckinClientVersion + " workbuddy-ai/" + globalCheckinClientVersion +
+		" Chrome/" + globalCheckinChromeVersion + " Electron/" + globalCheckinElectronVersion + " Safari/537.36"
+}
+
+// withCheckinDesktopProfile 国际版签到（状态查询与签到本身）改用桌面端抓包形态：Electron UA 与
+// X-Client-Version / X-Client-Platform / X-Client-Product 三件套；国内版沿用 AuthService 那组不变。
+// 显式配了 user_agent 或 client_name="SaaS" 时不覆盖 UA（X-Client-* 仍按 manager 抓包照发）。
+func (c *Client) withCheckinDesktopProfile(a *auth.Auth) func(*http.Request) {
+	return func(req *http.Request) {
+		if a == nil || !a.IsGlobal() {
+			return
+		}
+		req.Header.Set("X-Client-Version", globalCheckinClientVersion)
+		req.Header.Set("X-Client-Platform", "windows")
+		req.Header.Set("X-Client-Product", "workbuddy-ai")
+		if (c == nil || c.UserAgent == "") && c.attributionClientName() != "SaaS" {
+			req.Header.Set("User-Agent", globalCheckinUA())
+		}
+	}
+}
+
 // RefreshHeaders 刷新令牌的请求头（X-Refresh-Token 只允许出现在这里）。官方后台服务的 refreshSession
 // （内置 CLI 里也有同一份）：请求框架的头 + X-Domain（登录域，没有就用产品入口域）+ X-Refresh-Token +
 // X-Auth-Refresh-Source: plugin，UA 见 refreshUserAgent。官方另带的链路头（X-Trace-ID、b3、X-B3-*）由
