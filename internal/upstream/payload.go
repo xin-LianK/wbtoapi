@@ -6,6 +6,7 @@
 //  1. 强制 stream:true（上游拒绝非流式）
 //  2. tool_choice 归一化（上游该字段是 string，对象形式会 400 code=11101）
 //  3. image_url 归一化（上游只认 OpenAI 对象形态，字符串会 400 code=11101）
+//  4. stop 归一化（上游是 []string，单字符串会 400 code=11101）
 package upstream
 
 import (
@@ -76,6 +77,7 @@ func PrepareBodyOptWithEffortOverride(src []byte, sanitize bool, efforts map[str
 	if _, has := obj["stream_options"]; !has {
 		obj["stream_options"] = map[string]any{"include_usage": true}
 	}
+	normalizeStop(obj)
 	normalizeToolChoice(obj)
 	normalizeToolPatterns(obj)
 	hardenToolSchemaKeywords(obj)
@@ -457,6 +459,20 @@ func ensureConsoleSystem(body []byte) []byte {
 		return body
 	}
 	return out
+}
+
+// normalizeStop 把 OpenAI 允许的单字符串 stop 转成上游 []string；空串删字段
+// （避免按空串截断）。数组/缺失/null 原样。
+func normalizeStop(obj map[string]any) {
+	s, ok := obj["stop"].(string)
+	if !ok {
+		return
+	}
+	if s == "" {
+		delete(obj, "stop")
+		return
+	}
+	obj["stop"] = []any{s}
 }
 
 // normalizeToolChoice 按上游 Go struct（string 类型）改写 OpenAI tool_choice。

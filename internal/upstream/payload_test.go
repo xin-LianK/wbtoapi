@@ -218,6 +218,30 @@ func TestPrepareBodyDeterministic(t *testing.T) {
 	}
 }
 
+// TestNormalizeStop 单字符串 stop 转 []string、空串删除、数组与缺失原样。
+func TestNormalizeStop(t *testing.T) {
+	cases := []struct {
+		name string
+		in   map[string]any
+		want map[string]any
+	}{
+		{"string", map[string]any{"stop": "\n\n"}, map[string]any{"stop": []any{"\n\n"}}},
+		{"empty", map[string]any{"stop": ""}, map[string]any{}},
+		{"array", map[string]any{"stop": []any{"a", "b"}}, map[string]any{"stop": []any{"a", "b"}}},
+		{"missing", map[string]any{}, map[string]any{}},
+	}
+	for _, c := range cases {
+		normalizeStop(c.in)
+		if !reflect.DeepEqual(c.in, c.want) {
+			t.Errorf("%s: got %#v want %#v", c.name, c.in, c.want)
+		}
+	}
+	out := PrepareBodyOpt([]byte(`{"model":"m","messages":[],"stop":"END"}`), false)
+	if !strings.Contains(string(out), `"stop":["END"]`) {
+		t.Errorf("pipeline did not normalize stop: %s", out)
+	}
+}
+
 // TestNormalizeImageURL 覆盖 OpenAI chat 多模态内容的 image_url 兼容：
 // 字符串形态必须转为上游需要的对象形态；对象形态及其中字段必须原样保留；
 // 无效输入不补默认值，继续交给上游返回真实错误。
