@@ -95,8 +95,8 @@ func TestHarnessMetadataStepsWithinTurn(t *testing.T) {
 	}
 }
 
-// TestHarnessMetadataRetryReusesStep 同一请求内的换号重试（首跳 500 → 换号重发）复用同一
-// stepIndex 与消息 id：重试不是新的一步（官方 startRetriedModelAttempt 语义）。
+// TestHarnessMetadataRetryReusesStep 同一请求内的换号重试（首跳 500 → 换号重发）：
+// 重试不是新的一步（stepIndex 均为 0），但按账号隔离（#38）换号后必须改用新号自己的消息 id。
 func TestHarnessMetadataRetryReusesStep(t *testing.T) {
 	var bodies [][]byte
 	var ids []string
@@ -137,8 +137,8 @@ func TestHarnessMetadataRetryReusesStep(t *testing.T) {
 	if len(bodies) != 2 {
 		t.Fatalf("应换号重发一次，实际 %d 次", len(bodies))
 	}
-	if ids[0] == "" || ids[0] != ids[1] {
-		t.Errorf("重试应复用同一消息 id: %q / %q", ids[0], ids[1])
+	if ids[0] == "" || ids[0] == ids[1] {
+		t.Errorf("换号重试不得复用上一账号的消息 id: %q / %q", ids[0], ids[1])
 	}
 	stepOf := func(raw []byte) int {
 		var obj struct {

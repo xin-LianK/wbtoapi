@@ -83,20 +83,13 @@ func (h *Handler) searchAdmit(p principal) (settle func(ok bool), d *apikeys.Den
 	}, nil
 }
 
-// searchMeta 出站的会话 id 和轮次 id：客户端带了 X-Conversation-ID / X-Conversation-Request-ID 就原样转，
-// 没带就各生成一个（会话 id 带连字符、轮次 id 去连字符，同官方的形状）。换号重试用同一组。
+// searchMeta 提取客户端显式携带的会话 id 和轮次 id；留空则在 runSearch 内按账号各自生成，
+// 避免换号重试时把同一组 ID 发给两个不同账号。
 func searchMeta(hdr http.Header) upstream.ChatMeta {
-	meta := upstream.ChatMeta{
+	return upstream.ChatMeta{
 		ConversationID:        strings.TrimSpace(hdr.Get("X-Conversation-ID")),
 		ConversationRequestID: strings.TrimSpace(hdr.Get("X-Conversation-Request-ID")),
 	}
-	if meta.ConversationID == "" {
-		meta.ConversationID = session.NewUUIDv7()
-	}
-	if meta.ConversationRequestID == "" {
-		meta.ConversationRequestID = session.NewUUIDv7Hex()
-	}
-	return meta
 }
 
 // searchRealm 在哪个域选号：model 带了域前缀（Claude Code 子请求的 model 是主对话的模型）照前缀；
@@ -194,20 +187,36 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 			}
 		}
 		st.attempts++
+		// 每次选定账号后按账号隔离会话/轮次 ID（同号内 401 刷新重试复用，换号绝不复用上一账号的 ID）。
+		acctMeta := upstream.ChatMeta{
+			ConversationID:        h.explicitIDs.ConversationID(acct.UID, meta.ConversationID, nil),
+			ConversationRequestID: h.explicitIDs.TurnID(acct.UID, meta.ConversationRequestID),
+		}
+		if acctMeta.ConversationID == "" {
+			acctMeta.ConversationID = session.NewUUIDv7()
+		}
+		if acctMeta.ConversationRequestID == "" {
+			acctMeta.ConversationRequestID = session.NewUUIDv7Hex()
+		}
 		usedToken := acct.AccessTokenValue()
-		out, err := h.cfg.Upstream.Search(ctx, acct, q, meta)
+		out, err := h.cfg.Upstream.Search(ctx, acct, q, acctMeta)
 		// 非 12153 的 401 → 按需刷新一次原位重发（同对话）；刷新回 12153 则禁用换号。
 		if !refreshed && ctx.Err() == nil && upstream.IsRefreshableError(err) && strings.TrimSpace(acct.RefreshTokenValue()) != "" {
 			if ok, rerr := h.cfg.Upstream.RefreshAfter401(acct, usedToken); ok {
 				h.cfg.Pool.ClearSessionDead(acct.UID)
+				retryToken := acct.AccessTokenValue()
 				st.attempts++
-				out, err = h.cfg.Upstream.Search(ctx, acct, q, meta)
+				out, err = h.cfg.Upstream.Search(ctx, acct, q, acctMeta)
+				if ctx.Err() == nil && upstream.IsRefreshableError(err) {
+					h.cfg.Upstream.NoteRefresh401Rejected(acct, retryToken, "search")
+				}
 			} else if rerr != nil {
 				var rue *upstream.Error
 				if errors.As(rerr, &rue) && rue.Kind == upstream.ErrSessionDead {
 					h.cfg.Pool.Release(acct.UID)
 					lastErr = rerr
 					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
+					log.Printf("WARN: [server] search refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
 					if !rotateBackoff(i, ctx) {
 						break
 					}
@@ -215,6 +224,8 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				}
 				log.Printf("WARN: [server] search refresh after 401 acct=%s: %v", logfmt.Label(acct.UID, acct.Nickname), rerr)
 			}
+		} else if refreshed && ctx.Err() == nil && upstream.IsRefreshableError(err) {
+			h.cfg.Upstream.NoteRefresh401Rejected(acct, usedToken, "search")
 		}
 		h.cfg.Pool.Release(acct.UID)
 		if err == nil {

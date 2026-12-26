@@ -182,9 +182,15 @@ type Handler struct {
 	// harness 对话轮内的 CLI 步骤跟踪（session/harness.go）：给 extra_vars.harnessMetadata
 	// 供 stepIndex 与上一步消息 id，同轮的重试/换号复用同一步。进程内状态、重启清零。
 	harness *session.HarnessTracker
+	// explicitIDs 按账号隔离客户端显式传入的会话 / 轮次 / 链路 ID（session/isolate.go）。进程内状态、重启清零。
+	explicitIDs *session.AccountIDIsolator
 	// authGuard 鉴权失败限流（httpauth/guard.go）：同一来源连续猜错密钥就回 429 并留痕。
 	// 进程内状态、重启清零。
 	authGuard *httpauth.Guard
+	// gateway401 同一账号短窗口内并发 401（非 12153）只记一次连败，避免并发请求瞬间打满降权阈值。
+	err401Mu     sync.Mutex
+	err401At     map[string]time.Time
+	err401Window time.Duration
 }
 
 // NewHandler 构建 handler。
@@ -201,7 +207,14 @@ func NewHandler(cfg Config) *Handler {
 	if cfg.PromptMode == "" {
 		cfg.PromptMode = "custom" // 缺省 custom：网关自有提示词
 	}
-	h := &Handler{cfg: cfg, mux: http.NewServeMux(), turns: session.NewTurnIDs(), harness: session.NewHarnessTracker(), authGuard: httpauth.NewGuard()}
+	h := &Handler{
+		cfg:         cfg,
+		mux:         http.NewServeMux(),
+		turns:       session.NewTurnIDs(),
+		harness:     session.NewHarnessTracker(),
+		authGuard:   httpauth.NewGuard(),
+		explicitIDs: session.NewAccountIDIsolator(),
+	}
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withKeyAuth(sdktranslator.FormatOpenAI, false, h.chatCompletions))
 	h.mux.HandleFunc("POST /v1/completions", h.withKeyAuth(sdktranslator.FormatOpenAI, false, h.completions))
 	h.registerBridgeRoutes()
@@ -1109,57 +1122,84 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		body = rewriteModel(body, bareModel)
 	}
 
-	// 会话头族（issue #35）：后台按 X-Conversation-Request-ID（对话轮级）聚合请求，
-	// 官方客户端一次 user send 内所有 tool call/重试/换号复用同一个 ID。此处**轮转
-	// 循环外**生成一次，循环内每次出站原样复用 → 换号/重试/降级全部同 ID，后台不再
-	// 碎片化（此前网关一个都不发，上游按 HTTP 请求逐条记账，同一对话几十上百个
-	// RequestID）。
-	//   - conversationID：客户端给了就原样透传；没给时选好号以后定（循环内，
-	//     session.OutboundConversationID：第一轮记下的 id 整段对话沿用，换号也不变，见 session/convids.go）；
-	//   - conversationRequestID：入站 X-Conversation-Request-ID 透传优先，否则按对话轮：
-	//     客户端给了会话 id 时由会话 id + 轮级键派生，没给时开轮新生成、轮内凭工具调用 id
-	//     找回（session/turns.go）；建不出轮级键时退化成会话级或本请求级随机——
-	//     轮转内捕获一次即共享；
-	//   - messageID 在 ChatHeaders 内每条消息生成（消息级独立，无需外部可见）。
+	// 会话头族按账号严格隔离（issue #35 / #38）：
+	//   - 同账号内（正常粘性续聊、同轮 tool call、401 刷新重发、6020 容量排队重发、入口故障切换、
+	//     内容拦截降级重试）沿用同一套会话 / 轮次 / 消息 / 链路 ID 与 harnessMetadata 步数；
+	//   - 换到不同账号时绝不复用上一账号的 X-Conversation-ID、X-Conversation-Request-ID、
+	//     X-Conversation-Message-ID、X-Request-ID、X-Trace-ID、traceparent、baggage 或
+	//     harnessMetadata.previous.conversationMessageId，避免向上游暴露跨账号多号池轮换特征。
 	convID := session.ResolveConversationID(body)
-	chatMeta := upstream.ChatMeta{ConversationID: convID}
-	// rememberTurn 开轮请求成功转出回复后，记下回复里的工具调用 id，轮内后续请求凭它找回本轮 ID。
-	rememberTurn := false
-	if v := r.Header.Get("X-Conversation-Request-ID"); v != "" {
-		chatMeta.ConversationRequestID = v
-	} else if turnKey != "" && convID == "" {
-		// 客户端没给会话 id：会话键是派生的（或为空），到某一轮为止逐字相同的两段对话
-		// 轮级键也相同，不能再从内容派生。开轮请求每次新生成，轮内后续请求凭工具调用 id
-		// 找回（见 session/turns.go）。
-		chatMeta.ConversationRequestID = h.turns.ForRequest(sessKey, turn)
-		rememberTurn = turn.Opening
-	} else if turnKey != "" {
-		// 客户端给了会话 id（此时 sessKey 就是它）：轮级复合键，sessKey 入键防跨会话
-		// 同轮文本互撞（#170 统一轮级）。
-		chatMeta.ConversationRequestID = session.TurnRequestID(sessKey + ":" + turnKey)
-	} else if sessKey != "" {
-		// 残留空态兜底（无 user 消息/无可签名内容）：会话级聚合，好于请求级随机。
-		chatMeta.ConversationRequestID = session.RequestIDForKey(sessKey)
-	} else {
-		// 无会话键也无轮级键：请求级随机（轮转内捕获一次即共享）。
-		chatMeta.ConversationRequestID = session.TurnRequestID("")
+	inboundTurnID := strings.TrimSpace(r.Header.Get("X-Conversation-Request-ID"))
+	inboundTraceID := strings.TrimSpace(r.Header.Get("X-Trace-ID"))
+	var priorConvUIDs []string
+	if convID != "" && h.cfg.Session != nil {
+		priorConvUIDs = h.cfg.Session.WarmUIDs(sessKey)
 	}
-	chatMeta.TraceID = r.Header.Get("X-Trace-ID")
-	// 消息 id 在轮转循环外生成一次：同轮的重试、换号、入口切换复用同一个（官方
-	// startRetriedModelAttempt 语义），也让它与 extra_vars.harnessMetadata 的 previous 同源。
-	chatMeta.MessageID = session.NewUUIDv7Hex()
-	// CLI 步骤：同一对话轮内第 1 次模型调用 stepIndex=0，后续步递增并指向上一步消息 id。
-	// Peek 不推进状态，成功后才 Commit（见下方流式/非流式分支）。
-	step := h.harness.Peek(chatMeta.ConversationRequestID)
-	chatMeta.HarnessStep = &step
+	type acctMetaState struct {
+		meta         upstream.ChatMeta
+		turnScope    string
+		harnessKey   string
+		rememberTurn bool
+	}
+	metaByUID := map[string]acctMetaState{}
+	metaForAccount := func(uid string) acctMetaState {
+		if ms, ok := metaByUID[uid]; ok {
+			return ms
+		}
+		var outConvID string
+		if convID != "" {
+			outConvID = h.explicitIDs.ConversationID(uid, convID, priorConvUIDs)
+		} else {
+			outConvID = session.OutboundConversationID(uid, conv)
+		}
+		turnScope := uid + "\x00" + sessKey
+		ms := acctMetaState{
+			meta: upstream.ChatMeta{
+				ConversationID: outConvID,
+				ClientSendTime: time.Now().UnixMilli(),
+				MessageID:      session.NewUUIDv7Hex(),
+			},
+			turnScope: turnScope,
+		}
+		switch {
+		case inboundTurnID != "":
+			ms.meta.ConversationRequestID = h.explicitIDs.TurnID(uid, inboundTurnID)
+		case turnKey != "" && convID == "":
+			// 客户端没给会话 id：按「账号 + 会话键」隔离。开轮请求每次新生成，轮内后续请求凭
+			// 本号回复里的工具调用 id 找回（见 session/turns.go）。
+			ms.meta.ConversationRequestID = h.turns.ForRequest(turnScope, turn)
+			ms.rememberTurn = turn.Opening
+		case turnKey != "":
+			// 客户端给了会话 id：按「账号 + 该号实际出站会话 id + 轮级键」派生，同号内稳定，
+			// 换号后自动与旧号隔离。
+			ms.meta.ConversationRequestID = session.TurnRequestID(uid + "\x00" + outConvID + ":" + turnKey)
+		case sessKey != "":
+			// 残留空态兜底（无 user 消息/无可签名内容）：按账号会话级聚合。
+			ms.meta.ConversationRequestID = session.RequestIDForKey(uid + "\x00" + sessKey)
+		default:
+			// 无会话键也无轮级键：按账号独立生成。
+			ms.meta.ConversationRequestID = session.TurnRequestID("")
+		}
+		if inboundTraceID != "" {
+			ms.meta.TraceID = h.explicitIDs.TraceID(uid, inboundTraceID)
+		}
+		// 消息级 ID 与 harnessMetadata 步骤按账号独立跟踪（Peek 不推进）：
+		// 同号内重试（401/排队/降级/429 换身份）复用同一 messageID / stepIndex / previous；
+		// 换到新号从 stepIndex=0 独立起算，绝不引用旧号的消息 ID。
+		ms.harnessKey = uid + "\x00" + ms.meta.ConversationRequestID
+		harnessStep := h.harness.Peek(ms.harnessKey)
+		ms.meta.HarnessStep = &harnessStep
+		metaByUID[uid] = ms
+		return ms
+	}
 	// noteCache 把这一跳的前缀缓存观测交给未命中告警，按对话对照上一轮（见 cacheMissSignal）。
-	noteCache := func(acct *auth.Auth) {
+	noteCache := func(acct *auth.Auth, outConvID string) {
 		if !st.hasCache {
 			return
 		}
 		cacheMissWarn.note(cacheObservation{
 			key: sessKey, model: bareModel, uid: acct.UID, acct: logfmt.Label(acct.UID, acct.Nickname),
-			convID: chatMeta.ConversationID, msgs: conv.Messages,
+			convID: outConvID, msgs: conv.Messages,
 			prompt: st.promptTokens, hit: st.cacheHit, miss: st.cacheMiss,
 		})
 	}
@@ -1330,10 +1370,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 出站会话 id：客户端没给时取这段对话的 id，换号重试也是同一个（选中的号只用来认 1.6.0 的旧记录）。
-		if convID == "" {
-			chatMeta.ConversationID = session.OutboundConversationID(acct.UID, conv)
-		}
+		// 按本次选中的账号定好出站会话/轮次/消息/链路/harness 元数据：同号内重试沿用，换号独立生成。
+		acctMeta := metaForAccount(acct.UID)
+		chatMeta := acctMeta.meta
 
 		// 出站节奏（账号维度，见 internal/pace）：租约只管「同时在途几个」，
 		// 对速率完全不设防——3 个在途名额配 200ms 的短请求，一秒能打十几次，
@@ -1378,7 +1417,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if ok, rerr := h.cfg.Upstream.RefreshAfter401(acct, usedToken); ok {
 				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attempt.started, 0)
 				h.cfg.Pool.ClearSessionDead(acct.UID)
+				retryToken := acct.AccessTokenValue()
 				attempt = h.chatAttemptWith(r.Context(), acct, body, clientIP, chatMeta, bareModel, time.Now())
+				if r.Context().Err() == nil && shouldRetryChat401(attempt.status, attempt.body, attempt.err, acct) {
+					h.cfg.Upstream.NoteRefresh401Rejected(acct, retryToken, "chat")
+				}
 			} else if rerr != nil {
 				var rue *upstream.Error
 				if errors.As(rerr, &rue) && rue.Kind == upstream.ErrSessionDead {
@@ -1386,6 +1429,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					st.status = rue.Status
 					lastErr = rerr
 					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
+					log.Printf("WARN: [server] chat refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
 					fail(acct.UID)
 					if !rotateBackoff(i, r.Context()) {
 						break
@@ -1394,6 +1438,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				}
 				log.Printf("WARN: [server] chat refresh after 401 acct=%s: %v", logfmt.Label(acct.UID, acct.Nickname), rerr)
 			}
+		} else if refreshed && r.Context().Err() == nil && shouldRetryChat401(attempt.status, attempt.body, attempt.err, acct) {
+			h.cfg.Upstream.NoteRefresh401Rejected(acct, usedToken, "chat")
 		}
 		rc, status, respBody, terr := attempt.rc, attempt.status, attempt.body, attempt.err
 		attemptStarted = attempt.started
@@ -1405,6 +1451,34 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			status = uerr.Status
 		}
 		if uerr == nil && terr != nil {
+			if cerr := r.Context().Err(); cerr != nil && errors.Is(terr, cerr) {
+				// 客户端（或前端反代）在等上游响应头期间先取消了请求，导致出站直接返回
+				// context canceled：不是上游故障也不是账号问题——不喂 NoteFailures、
+				// 不解绑粘性、不进 rotateBackoff，也不伪造成 503 no_healthy_account（issue #481）。
+				var rerr *upstream.RouteError
+				if !errors.As(terr, &rerr) || !rerr.Blocked {
+					recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+				}
+				releaseHeld()
+				st.status = 499
+				st.errMsg = cerr.Error()
+				st.outcome = reqlog.OutcomeInterrupted
+				return
+			}
+			// 兜底：r.Context() 已取消但传输层错误未包装该 ctx 错误（例如自定义拨号/代理或
+			// 竞态返回纯字符串错误）：同样不是号的线路或上游故障——不喂连败、不解绑粘性、
+			// 不触发退避，只释放本次在途槽位并跳到末端出口（由末端统一记为 interrupted）。
+			if r.Context().Err() != nil {
+				var rerr *upstream.RouteError
+				if !errors.As(terr, &rerr) || !rerr.Blocked {
+					recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+				}
+				releaseHeld()
+				st.status = http.StatusServiceUnavailable
+				lastErr = terr
+				st.errMsg = terr.Error()
+				break
+			}
 			// 号的线路出了问题（号的代理连不上，或号此刻被代理池拦着，见 upstream/route.go）：不是这个号的
 			// 问题，也不是上游的问题——不罚号、不喂连败，换个号再试。连不上的代理已经标成不通，绑在上面的号
 			// 不会再被选中。放在超时判定之前：连代理超时也是 net.Error 超时，不能当成上游慢而止损。
@@ -1431,7 +1505,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 判定三态：net.Error.Timeout()（ResponseHeaderTimeout / Client.Timeout）、
 			// 显式 deadline（DeadlineExceeded / os.ErrDeadlineExceeded）、以及
 			// **客户端仍在但 ctx 被取消**——那只能是我们自己的空闲看门狗掐的流，
-			// 也就是上游停滞。客户端主动断连时 r.Context() 已取消，走下面的抖动分支。
+			// 也就是上游停滞。客户端主动断连时 r.Context() 已取消，走上面的取消分支直接返回。
 			if isUpstreamTimeout(terr, r.Context().Err() != nil) {
 				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
 				st.status = http.StatusServiceUnavailable
@@ -1448,17 +1522,6 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			st.status = http.StatusServiceUnavailable
 			lastErr = terr
 			fail(acct.UID)
-			// 入站 ctx 已取消＝客户端先走了（它断连才让 reqCtx 连带取消，本请求的
-			// transport error 只是结果）。这不是号的失败，也不是网络抖动：既不能喂
-			// 连败计数，也没必要换号一一试过（issue #481——反复重启的客户端每断一次
-			// 就给健康号记一次连败，攒够阈值把整池号临时打进出池态，下一轮请求于是
-			// 真的没号可用）。上面的 isUpstreamTimeout 已排除这条路径，落到这里的是
-			// 「客户端断连」而非「空闲看门狗掐流」。
-			if r.Context().Err() != nil {
-				log.Printf("INFO: [server] client gone, rotation stopped (account not penalized) acct=%s",
-					logfmt.Label(acct.UID, acct.Nickname))
-				break
-			}
 			h.cfg.Pool.NoteFailures(acct.UID)
 			if !rotateBackoff(i, r.Context()) {
 				break // ctx 取消：终止轮转（传输层错误换号退避）
@@ -1640,8 +1703,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}), upstream.WithErrorFrameObserver(func(payload string) { errFrame = payload }),
 				upstream.WithMarkupRepair(repair),
 				upstream.WithToolCallIDObserver(func(id string) { replyCallIDs = append(replyCallIDs, id) }))
-			if rememberTurn {
-				h.turns.Remember(sessKey, turn, chatMeta.ConversationRequestID, replyCallIDs)
+			if acctMeta.rememberTurn {
+				h.turns.Remember(acctMeta.turnScope, turn, chatMeta.ConversationRequestID, replyCallIDs)
 			}
 			switch {
 			case upstream.IsEmptyStreamError(sErr):
@@ -1707,7 +1770,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				h.cfg.Pool.NoteSuccess(acct.UID)
 				// 同轮步骤推进（CLI harnessMetadata）：下一次同轮的模型调用 stepIndex+1、
 				// previous 指向本次消息 id。
-				h.harness.Commit(chatMeta.ConversationRequestID, chatMeta.MessageID)
+				h.harness.Commit(acctMeta.harnessKey, chatMeta.MessageID)
 				// 11102/11158 负缓存清命：该账号该模型实测成功，立即解除避让（不必等 TTL 到期）。
 				// BlockModelClear 按 reason 前缀识别，只清这两类条目、不碰 6004 独立冷却。
 				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
@@ -1724,7 +1787,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 			recordAttempt(acct.UID, stats.Usage(), credit, hasCredit, attemptStarted, stats.TTFB())
 			// 未命中告警放 recordAttempt 之后：st.promptTokens 此时才是本次的观测值。
-			noteCache(acct)
+			noteCache(acct, chatMeta.ConversationID)
 			if n := repair.Converted(); n > 0 {
 				// 修复命中：上游本来会把工具调用吐成正文标记，这里已还原成 tool_calls。
 				// 打一行便于运维确认「这次不再空转」以及统计发生率。
@@ -1816,8 +1879,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			log.Printf("WARN: [server] non-stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) from assistant text (tool names known=%d)",
 				logfmt.Label(acct.UID, acct.Nickname), bareModel, k, len(declaredTools))
 		}
-		if rememberTurn {
-			h.turns.Remember(sessKey, turn, chatMeta.ConversationRequestID, upstream.ResponseToolCallIDs(resp))
+		if acctMeta.rememberTurn {
+			h.turns.Remember(acctMeta.turnScope, turn, chatMeta.ConversationRequestID, upstream.ResponseToolCallIDs(resp))
 		}
 		credit, total, hasCredit := usageCreditTotal(resp)
 		if usage, ok := resp["usage"].(map[string]any); ok {
@@ -1826,14 +1889,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		recordAttempt(acct.UID, usageDeltaFromResponse(resp), credit, hasCredit, attemptStarted, 0)
-		noteCache(acct)
+		noteCache(acct, chatMeta.ConversationID)
 		writeJSON(w, http.StatusOK, resp)
 		st.status = http.StatusOK
 		st.outcome = reqlog.OutcomeSuccess
 		st.toks = completionTokens(resp)
 		// 非流式同理：聚合成功（无 error 帧、非空流）才算这一跳成功，事后才记成功/绑粘性。
 		h.cfg.Pool.NoteSuccess(acct.UID)
-		h.harness.Commit(chatMeta.ConversationRequestID, chatMeta.MessageID)
+		h.harness.Commit(acctMeta.harnessKey, chatMeta.MessageID)
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
 		if sessKey != "" && h.cfg.Session != nil {
 			h.cfg.Session.Bind(bindKey, acct.UID)
@@ -2009,6 +2072,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	writeOpenAIErrorHint(w, status, code, msg, hint)
 	st.status = status
 	st.outcome = reqlog.OutcomeHTTPError
+	// 请求 ctx 已取消（客户端在轮转退避或排队等位期间断开）：前面各分支可能已经记了
+	// 账号处置或进入末端兜底，但这次请求最终是「客户端走了」——归 interrupted，不按
+	// 网关 http_error 统计。
+	if r.Context().Err() != nil {
+		st.outcome = reqlog.OutcomeInterrupted
+	}
 }
 
 // slotPoll 等空位时多久重看一次：冷却到期、恢复选号、调大在途上限都不会叫醒在等的请求，靠它兜底。
@@ -2416,12 +2485,49 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 	default:
 		// 其余（ErrClient/ErrNone）：只换号不罚（防雪崩），不喂熔断。
 		// ErrClient（未知 4xx）喂连败计数（issue #114）：连续 N 次该形态失败 →
-		// 账号临时出池（NoteFailures 达阈降权），单次/偶发不罚（不误伤）。ErrNone
-		// 到这里属防御路径（status>=400 但分类成功），语义不明不喂。
+		// 账号临时出池（NoteFailures 达阈降权），单次/偶发不罚（不误伤）。
+		// 对非 12153 的网关 401 做短窗口（5s）按账号合并，防止并发在途请求同批 401 瞬间打满降权阈值。
+		// ErrNone 到这里属防御路径（status>=400 但分类成功），语义不明不喂。
 		if kind == upstream.ErrClient {
+			if uerr != nil && uerr.Status == http.StatusUnauthorized && !h.claimGateway401Strike(uid) {
+				return
+			}
 			h.cfg.Pool.NoteFailures(uid)
 		}
 	}
+}
+
+// gateway401Window 同一账号短窗口内并发 401 合并计数时长。
+const gateway401Window = 5 * time.Second
+
+// claimGateway401Strike 报告 uid 在当前合并窗口内是否应当记入一次网关 401 连败。
+// 同一账号在窗口内并发返回多条 401 只放行首条，后续同窗 401 仍会换号但不重复累加连败计数。
+func (h *Handler) claimGateway401Strike(uid string) bool {
+	if uid == "" {
+		return true
+	}
+	win := h.err401Window
+	if win <= 0 {
+		win = gateway401Window
+	}
+	now := time.Now()
+	h.err401Mu.Lock()
+	defer h.err401Mu.Unlock()
+	if h.err401At == nil {
+		h.err401At = make(map[string]time.Time)
+	}
+	if last, ok := h.err401At[uid]; ok && now.Sub(last) < win {
+		return false
+	}
+	if len(h.err401At) > 1000 {
+		for k, ts := range h.err401At {
+			if now.Sub(ts) >= win {
+				delete(h.err401At, k)
+			}
+		}
+	}
+	h.err401At[uid] = now
+	return true
 }
 
 // banDisabledReason 账号被上游封禁时的禁用原因（面板/状态端点可见，供运维定位）。
