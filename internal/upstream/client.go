@@ -3577,7 +3577,7 @@ func (c *Client) UserResourceSnapshot(a *auth.Auth, soon time.Duration) (remain,
 	now := time.Now()
 	byDate := make(map[string]*ExpiryBucket)
 	var earliestDay string // 最早一批的北京时间日期：同一天到期的合成一批，和面板「检查」一致
-	for _, p := range packs {
+	for _, p := range activeResourcePackages(packs, summary) {
 		_, left := p.capacity()
 		r := credits(left)
 		if r <= 0 {
@@ -3619,6 +3619,9 @@ func (c *Client) UserResourceSnapshot(a *auth.Auth, soon time.Duration) (remain,
 	remain, total = credits(sumLeft), credits(sumSize)
 	expiring = min(expiring, remain)
 	earliestRemaining = min(earliestRemaining, remain)
+	if earliestRemaining == 0 {
+		earliestAt = time.Time{}
+	}
 	// 按日期排出批次（首页快照零上游请求渲染到期提醒用）。
 	dates := make([]string, 0, len(byDate))
 	for d := range byDate {

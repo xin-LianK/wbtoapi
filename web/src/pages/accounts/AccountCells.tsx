@@ -7,7 +7,7 @@ import { Chip, ProgressBar } from '@heroui/react'
 import {
   activeRateLimits, creditPercent, groupLine, isUnlimited, livenessSummary, PRODUCT_HINTS, productLabel, productOf, rateLimitInfo, type Health,
 } from '../../lib/accounts'
-import { ago, dateTime, dur, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, until } from '../../lib/format'
+import { ago, dateTime, dur, formatLatency, formatRate, formatTokenCount, fmtTok, timeMs, untilBeijingDay } from '../../lib/format'
 import { useGroups } from '../../lib/queries'
 import type { Account, ProxyAccount } from '../../lib/types'
 import { Hint } from '../../components/Hint'
@@ -190,10 +190,10 @@ export function EarliestExpiry({ a, now }: { a: Account; now: number }) {
   if (!batches.length) return null
   const [first, ...rest] = batches
   const restSum = rest.reduce((s, b) => s + b.remain, 0)
-  const tip = batches.map((b) => `${until(b.at, now)}到期 ${fmtTok(b.remain)} 分`).join('；')
+  const tip = batches.map((b) => `${untilBeijingDay(b.at, now)}到期 ${fmtTok(b.remain)} 分`).join('；')
   return (
     <span className="text-xs text-muted" title={tip}>
-      {until(first.at, now)}到期 {fmtTok(first.remain)} 分
+      {untilBeijingDay(first.at, now)}到期 {fmtTok(first.remain)} 分
       {rest.length > 0 && <> · 另有 {rest.length} 批 {fmtTok(restSum)} 分</>}
     </span>
   )
