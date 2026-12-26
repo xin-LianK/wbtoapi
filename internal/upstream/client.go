@@ -1072,11 +1072,12 @@ type Client struct {
 	creditObserver atomic.Pointer[CreditObserver]
 
 	// refreshMu/refreshInFlight 同账号刷新单飞（按 UID 分桶）：同一时刻只放一个刷新在途，
-	// 其余调用等它的结果，见 RefreshToken。refresh401Fail/refresh401Saved 供收到 401 后的按需刷新
-	// 做短负缓存与落盘去重，共用 refreshMu。
+	// 其余调用等它的结果，见 RefreshToken。refresh401Fail/refresh401Guard/refresh401Saved
+	// 供收到 401 后的按需刷新做失败负缓存、新令牌防抖守卫与落盘去重，共用 refreshMu。
 	refreshMu       sync.Mutex
 	refreshInFlight map[string]*refreshFlight
 	refresh401Fail  map[string]refresh401FailEntry
+	refresh401Guard map[string]refresh401GuardEntry
 	refresh401Saved map[string]string
 }
 
@@ -1422,6 +1423,25 @@ const refreshTokenExpiresInMax = 10 * 365 * 24 * time.Hour
 //   - 12153 兜底：若磁盘 auth 文件已被其他进程（server + signin 双进程部署）刷新
 //     过，则采纳磁盘 token 重试一次——进程内单飞挡不住跨进程竞态。
 func (c *Client) RefreshToken(a *auth.Auth) error {
+	_, _, err := c.refreshTokenSingleFlight(a, nil, false)
+	return err
+}
+
+// RefreshTokenIfNeeded 仅当令牌临近过期（within 内）才刷新；并发请求刚完成刷新时直接返回，
+// 避免前后脚重复轮换一次性 refreshToken。
+func (c *Client) RefreshTokenIfNeeded(a *auth.Auth, within time.Duration) (bool, error) {
+	if a == nil {
+		return false, nil
+	}
+	ran, _, err := c.refreshTokenSingleFlight(a, func() bool {
+		return a.NeedsRefresh(within)
+	}, false)
+	return ran, err
+}
+
+// refreshTokenSingleFlight 同账号单飞刷新。arm401Guard 为 true 时（仅 RefreshAfter401）
+// 在释放单飞锁的同时挂上新令牌防抖守卫或失败负缓存，消除释放锁到调用方记录之间的并发空窗。
+func (c *Client) refreshTokenSingleFlight(a *auth.Auth, shouldRun func() bool, arm401Guard bool) (bool, bool, error) {
 	key := refreshKey(a)
 	c.refreshMu.Lock()
 	if c.refreshInFlight == nil {
@@ -1430,7 +1450,11 @@ func (c *Client) RefreshToken(a *auth.Auth) error {
 	if f, ok := c.refreshInFlight[key]; ok {
 		c.refreshMu.Unlock()
 		<-f.done
-		return f.err
+		return true, false, f.err
+	}
+	if shouldRun != nil && !shouldRun() {
+		c.refreshMu.Unlock()
+		return false, false, nil
 	}
 	f := &refreshFlight{done: make(chan struct{})}
 	c.refreshInFlight[key] = f
@@ -1442,16 +1466,51 @@ func (c *Client) RefreshToken(a *auth.Auth) error {
 		err = c.refreshTokenOnce(a)
 	}
 
+	var postAT, postRT string
+	if err == nil {
+		postAT = strings.TrimSpace(a.AccessTokenValue())
+		postRT = strings.TrimSpace(a.RefreshTokenValue())
+	} else if arm401Guard {
+		postRT = strings.TrimSpace(a.RefreshTokenValue())
+	}
+
 	// 持锁移除 in-flight 票据后再写结果并关 channel：否则被唤醒方或新请求会命中刚结束的旧票据。
 	c.refreshMu.Lock()
 	delete(c.refreshInFlight, key)
 	if err == nil {
 		delete(c.refresh401Fail, key)
+		if arm401Guard && refreshAfter401RejectCooldown > 0 && postAT != "" {
+			if c.refresh401Guard == nil {
+				c.refresh401Guard = make(map[string]refresh401GuardEntry)
+			}
+			// 释放单飞锁的同时原子挂上新令牌防抖守卫（初始 rejected=false）：
+			// 已拿着该新令牌发出却仍撞 401 的请求在先发重试回包前即被拦下，
+			// 消除释放单飞到 NoteRefresh401Rejected 之间的并发空窗，避免连续轮换一次性 RT。
+			if prev, ok := c.refresh401Guard[key]; !ok || prev.at != postAT || prev.rt != postRT || !time.Now().Before(prev.until) {
+				c.refresh401Guard[key] = refresh401GuardEntry{
+					at:    postAT,
+					rt:    postRT,
+					until: time.Now().Add(refreshAfter401RejectCooldown),
+				}
+			}
+		} else {
+			delete(c.refresh401Guard, key)
+		}
+	} else if arm401Guard && refreshAfter401Cooldown > 0 && postRT != "" {
+		// 释放单飞锁的同时原子写入失败冷却，消除并发 401 之间滑过单飞空窗重复打 /token/refresh 的竞态。
+		if c.refresh401Fail == nil {
+			c.refresh401Fail = make(map[string]refresh401FailEntry)
+		}
+		c.refresh401Fail[key] = refresh401FailEntry{
+			rt:    postRT,
+			until: time.Now().Add(refreshAfter401Cooldown),
+			err:   err,
+		}
 	}
 	f.err = err
 	close(f.done)
 	c.refreshMu.Unlock()
-	return err
+	return true, true, err
 }
 
 // refreshFlight 是同一账号一次 refresh 的单飞票据：done 关闭即结果就绪。
@@ -1466,10 +1525,43 @@ type refreshFlight struct {
 // 直接调 RefreshToken（保活、临近过期预刷新）不受此窗口限制。
 var refreshAfter401Cooldown = 30 * time.Second
 
+// refreshAfter401RejectCooldown 刷新拿到新 accessToken 后，原位重发仍返回非 12153 的
+// HTTP 401 时的防抖冷却窗口：窗口内同一 (accessToken, refreshToken) 不再反复触发
+// RefreshAfter401，避免上游持续 401 时每次请求都轮换一次性 refreshToken。
+// 重新登录换入新令牌或主动 RefreshToken 成功后立即解除。
+var refreshAfter401RejectCooldown = 60 * time.Second
+
 type refresh401FailEntry struct {
 	rt    string
 	until time.Time
 	err   error
+}
+
+type refresh401GuardEntry struct {
+	at       string
+	rt       string
+	until    time.Time
+	rejected bool
+}
+
+func authExpiresAt(a *auth.Auth) int64 {
+	if a == nil {
+		return 0
+	}
+	a.Lock()
+	defer a.Unlock()
+	return a.ExpiresAt
+}
+
+func formatExpiryTTL(exp int64, now time.Time) string {
+	if exp <= 0 {
+		return "未知"
+	}
+	d := time.Unix(exp, 0).Sub(now).Round(time.Second)
+	if d < 0 {
+		return "已过期 " + (-d).String()
+	}
+	return d.String()
 }
 
 func refreshKey(a *auth.Auth) string {
@@ -1500,13 +1592,6 @@ func bearerToken(req *http.Request) string {
 	return ""
 }
 
-// RefreshAfter401 在出站请求撞上非 12153 的 HTTP 401 后按需刷新 accessToken（对齐官方客户端
-// OpenAI SDK auth retry 与请求框架 AuthRefreshHttpInterceptor 的 401 刷新重发语义）：
-//   - 无 RefreshToken 时返回 (false, nil)，不发请求；
-//   - 若并发请求已完成刷新（当前 AccessToken 与本次 401 所用的 usedToken 不同），直接返回 (true, nil)；
-//   - 同一 RefreshToken 刚在 refreshAfter401Cooldown 内按需刷新失败过时，直接复用上次错误；
-//   - 刷新成功且设了 FilePath 时原子落盘（同新 token 多路并发唤醒只落盘一次），返回 (true, nil)。
-//
 // markRefreshSaved 记下「该账号当前 AccessToken 已在刷新流程内原子落盘」，RefreshAfter401
 // 据此跳过重复写盘。
 func (c *Client) markRefreshSaved(key, accessToken string) {
@@ -1521,6 +1606,13 @@ func (c *Client) markRefreshSaved(key, accessToken string) {
 	c.refreshMu.Unlock()
 }
 
+// RefreshAfter401 在出站请求撞上非 12153 的 HTTP 401 后按需刷新 accessToken（对齐官方客户端
+// OpenAI SDK auth retry 与请求框架 AuthRefreshHttpInterceptor 的 401 刷新重发语义）：
+//   - 无 RefreshToken 时返回 (false, nil)，不发请求；
+//   - 若当前令牌刚经刷新拿到但重试仍返回 401（NoteRefresh401Rejected），在防抖窗口内直接返回 (false, nil)；
+//   - 若并发请求已完成刷新（当前 AccessToken 与本次 401 所用的 usedToken 不同），直接返回 (true, nil)；
+//   - 同一 RefreshToken 刚在 refreshAfter401Cooldown 内按需刷新失败过时，直接复用上次错误；
+//   - 刷新成功且设了 FilePath 时原子落盘（同新 token 多路并发唤醒只落盘一次），返回 (true, nil)。
 func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 	if a == nil {
 		return false, nil
@@ -1530,12 +1622,35 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 		return false, nil
 	}
 	used := strings.TrimSpace(usedToken)
-	if cur := strings.TrimSpace(a.AccessTokenValue()); cur != "" && used != "" && cur != used {
-		return true, nil
-	}
+	curBefore := strings.TrimSpace(a.AccessTokenValue())
 	key := refreshKey(a)
 	now := time.Now()
+	cooldown := refreshAfter401RejectCooldown
 	c.refreshMu.Lock()
+	if guard, ok := c.refresh401Guard[key]; ok {
+		if guard.at == curBefore && guard.rt == rtBefore && now.Before(guard.until) {
+			if guard.rejected {
+				c.refreshMu.Unlock()
+				return false, nil
+			}
+			// 刚经按需刷新签发的新令牌已经发出却又收到 401（used == curBefore 或未传 usedToken）：
+			// 不必等先发请求重试回包，当场升级为已确认拒绝并拦截重复刷新。
+			if used == "" || curBefore == used {
+				guard.rejected = true
+				c.refresh401Guard[key] = guard
+				c.refreshMu.Unlock()
+				log.Printf("WARN: [upstream] refresh_after_401 acct=%s: 刷新后新令牌再次返回 401（%s 内不再重复按需刷新，避免连续轮换 refreshToken）",
+					logfmt.Label(a.UID, a.Nickname), cooldown)
+				return false, nil
+			}
+		} else {
+			delete(c.refresh401Guard, key)
+		}
+	}
+	if curBefore != "" && used != "" && curBefore != used {
+		c.refreshMu.Unlock()
+		return true, nil
+	}
 	if fail, ok := c.refresh401Fail[key]; ok {
 		if fail.rt == rtBefore && now.Before(fail.until) {
 			c.refreshMu.Unlock()
@@ -1545,22 +1660,44 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 	}
 	c.refreshMu.Unlock()
 
-	if err := c.RefreshToken(a); err != nil {
-		if refreshAfter401Cooldown > 0 {
-			c.refreshMu.Lock()
-			if c.refresh401Fail == nil {
-				c.refresh401Fail = make(map[string]refresh401FailEntry)
+	expBefore := authExpiresAt(a)
+	var cachedFailErr error
+	ran, leader, err := c.refreshTokenSingleFlight(a, func() bool {
+		curRT := strings.TrimSpace(a.RefreshTokenValue())
+		if fail, ok := c.refresh401Fail[key]; ok &&
+			(fail.rt == rtBefore || (curRT != "" && fail.rt == curRT)) &&
+			time.Now().Before(fail.until) {
+			cachedFailErr = fail.err
+			return false
+		}
+		cur := strings.TrimSpace(a.AccessTokenValue())
+		return cur == "" || used == "" || cur == used
+	}, true)
+	if err != nil {
+		if leader {
+			if refreshAfter401Cooldown > 0 {
+				log.Printf("WARN: [upstream] refresh_after_401 acct=%s: 收到 401 后按需刷新失败（%s 内同刷新令牌不再重试）: %v",
+					logfmt.Label(a.UID, a.Nickname), refreshAfter401Cooldown, err)
+			} else {
+				log.Printf("WARN: [upstream] refresh_after_401 acct=%s: 收到 401 后按需刷新失败: %v",
+					logfmt.Label(a.UID, a.Nickname), err)
 			}
-			if strings.TrimSpace(a.RefreshTokenValue()) == rtBefore {
-				c.refresh401Fail[key] = refresh401FailEntry{
-					rt:    rtBefore,
-					until: time.Now().Add(refreshAfter401Cooldown),
-					err:   err,
-				}
-			}
-			c.refreshMu.Unlock()
 		}
 		return false, err
+	}
+	if !ran {
+		if cachedFailErr != nil {
+			return false, cachedFailErr
+		}
+		curAT := strings.TrimSpace(a.AccessTokenValue())
+		curRT := strings.TrimSpace(a.RefreshTokenValue())
+		c.refreshMu.Lock()
+		if guard, ok := c.refresh401Guard[key]; ok && guard.at == curAT && guard.rt == curRT && time.Now().Before(guard.until) && guard.rejected {
+			c.refreshMu.Unlock()
+			return false, nil
+		}
+		c.refreshMu.Unlock()
+		return true, nil
 	}
 
 	curAT := strings.TrimSpace(a.AccessTokenValue())
@@ -1585,7 +1722,75 @@ func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
 			log.Printf("ERR: [upstream] refresh_after_401 acct=%s: save auth failed: %v", logfmt.Label(a.UID, a.Nickname), serr)
 		}
 	}
+	if leader {
+		log.Printf("INFO: [upstream] refresh_after_401 acct=%s: 收到 401 后按需刷新成功（原过期剩余=%s，新过期剩余=%s）",
+			logfmt.Label(a.UID, a.Nickname), formatExpiryTTL(expBefore, now), formatExpiryTTL(authExpiresAt(a), time.Now()))
+	} else if used != "" && curAT == used {
+		// 并发请求拿到刷新中已写回的新令牌发出仍撞 401，等完单飞发现令牌相同：直接记拒绝不再重发。
+		c.NoteRefresh401Rejected(a, used, "concurrent_401")
+		return false, nil
+	}
 	return true, nil
+}
+
+// NoteRefresh401Rejected 记录一次「刚刷新拿到新 accessToken 后，原位重发仍返回非 12153 的 401」：
+// 在 refreshAfter401RejectCooldown 内抑制同一 (accessToken, refreshToken) 再次触发 RefreshAfter401，
+// 并输出一条 WARN 日志帮助排查（窗口内并发重复命中不刷屏，也不顺延到期时间）。
+func (c *Client) NoteRefresh401Rejected(a *auth.Auth, rejectedToken, source string) {
+	if c == nil || a == nil {
+		return
+	}
+	curAT := strings.TrimSpace(a.AccessTokenValue())
+	curRT := strings.TrimSpace(a.RefreshTokenValue())
+	tok := strings.TrimSpace(rejectedToken)
+	if tok == "" {
+		tok = curAT
+	}
+	// 期间令牌已被重新登录或新一轮刷新替换时，不再把旧令牌的 401 记到新令牌上。
+	if tok == "" || curAT == "" || tok != curAT {
+		return
+	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "unknown"
+	}
+	key := refreshKey(a)
+	now := time.Now()
+	cooldown := refreshAfter401RejectCooldown
+
+	alreadyRejected := false
+	if cooldown > 0 {
+		c.refreshMu.Lock()
+		if prev, ok := c.refresh401Guard[key]; ok && prev.at == tok && prev.rt == curRT && now.Before(prev.until) {
+			if prev.rejected {
+				alreadyRejected = true
+			} else {
+				prev.rejected = true
+				c.refresh401Guard[key] = prev
+			}
+		} else {
+			if c.refresh401Guard == nil {
+				c.refresh401Guard = make(map[string]refresh401GuardEntry)
+			}
+			c.refresh401Guard[key] = refresh401GuardEntry{
+				at:       tok,
+				rt:       curRT,
+				until:    now.Add(cooldown),
+				rejected: true,
+			}
+		}
+		c.refreshMu.Unlock()
+	}
+	if alreadyRejected {
+		return
+	}
+	if cooldown > 0 {
+		log.Printf("WARN: [upstream] refresh_after_401 acct=%s source=%s: 刷新后原位重发仍返回 401（%s 内不再重复按需刷新，避免连续轮换 refreshToken）",
+			logfmt.Label(a.UID, a.Nickname), source, cooldown)
+	} else {
+		log.Printf("WARN: [upstream] refresh_after_401 acct=%s source=%s: 刷新后原位重发仍返回 401",
+			logfmt.Label(a.UID, a.Nickname), source)
+	}
 }
 
 // isSessionDead 判定错误是否为上游 12153（会话 / RT 失效）。
@@ -2432,9 +2637,13 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 	// 非 12153 的 401（accessToken 被提前吊销/导入的 expiresAt 失真）→ 按需刷新一次并重发。
 	if IsRefreshable401(status, string(raw)) {
 		if ok, rerr := c.RefreshAfter401(a, usedToken); ok {
-			status, raw, _, err = doOnce()
+			var retryToken string
+			status, raw, retryToken, err = doOnce()
 			if err != nil {
 				return nil, err
+			}
+			if IsRefreshable401(status, string(raw)) {
+				c.NoteRefresh401Rejected(a, retryToken, "enterprise_models")
 			}
 		} else if rerr != nil {
 			log.Printf("WARN: [upstream] enterprise_models refresh after 401 acct=%s: %v", logfmt.Label(a.UID, a.Nickname), rerr)
@@ -2945,7 +3154,10 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth) (map[string]ModelInfo, erro
 	// 非 12153 的 401（accessToken 被提前吊销/导入的 expiresAt 失真）→ 按需刷新一次并重拉。
 	if IsRefreshable401(last.status, string(last.raw)) {
 		if ok, rerr := c.RefreshAfter401(a, last.usedToken); ok {
-			out, _, err = c.fetchV3ConfigModelMapOnce(a)
+			out, retry, err := c.fetchV3ConfigModelMapOnce(a)
+			if IsRefreshable401(retry.status, string(retry.raw)) {
+				c.NoteRefresh401Rejected(a, retry.usedToken, "v3_config")
+			}
 			return out, err
 		} else if rerr != nil {
 			log.Printf("WARN: [upstream] v3_config refresh after 401 acct=%s: %v", logfmt.Label(a.UID, a.Nickname), rerr)
