@@ -7,6 +7,7 @@ package upstream
 import (
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
@@ -14,8 +15,9 @@ import (
 
 // TestChatHeadersOfficialShape chat 出站头对齐官方 CLI 的对话请求（10-19 生产逐项实测）：
 // 该带的都带，官方对话请求里没有的一个都不带；企业号加 X-Enterprise-Id 与同值的 X-Tenant-Id；
-// 两域（国内版 5.13.2 / CLI 2.185.0、国际版 5.12.5 / CLI 2.181.0）都带 X-Agent-Runtime: local-agent；
-// 国内版另带 X-Agent-Core: agent-cli。
+// 两域（国内版 5.13.2、国际版 5.13.4，都内置 CLI 2.185.0）都带 X-Agent-Runtime: local-agent 与
+// X-Agent-Core: agent-cli、X-Feature-Module: local-task；并带 X-Auth-Method/X-Userinfo、
+// X-Root-Request-ID 与 W3C baggage（5.13.x 抓包对齐）。
 func TestChatHeadersOfficialShape(t *testing.T) {
 	auth.SetGlobalEnabled(true)
 	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
@@ -51,15 +53,12 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 				"X-Agent-Intent":   "craft",
 				"X-Agent-Type":     "main",
 				"X-Agent-Runtime":  "local-agent",
-				"X-Agent-Core": func() string {
-					if tc.a.IsGlobal() {
-						return ""
-					}
-					return "agent-cli"
-				}(),
-				"X-Agent-Purpose": "conversation",
-				"X-Private-Data":  "true",
-				"X-Product":       "SaaS",
+				"X-Agent-Core":     "agent-cli",
+				"X-Feature-Module": "local-task",
+				"X-Auth-Method":    "bearer",
+				"X-Agent-Purpose":  "conversation",
+				"X-Private-Data":   "true",
+				"X-Product":        "SaaS",
 				// 客户端身份头（5.11.x 起第一方请求统一带）：版本、平台、产品名。
 				"X-Client-Version":  (&Client{}).clientVersion(tc.a),
 				"X-Client-Platform": "macos",
@@ -81,10 +80,22 @@ func TestChatHeadersOfficialShape(t *testing.T) {
 					t.Errorf("%s = %q（发了=%v），want %q", k, got, present, v)
 				}
 			}
+			if req.Header.Get("X-Userinfo") == "" {
+				t.Error("X-Userinfo 必发")
+			}
+			convID := req.Header.Get("X-Conversation-ID")
+			turnID := req.Header.Get("X-Conversation-Request-ID")
+			if got := req.Header.Get("X-Root-Request-ID"); got != turnID {
+				t.Errorf("X-Root-Request-ID = %q，应与 X-Conversation-Request-ID 同值 %q", got, turnID)
+			}
+			if bag := req.Header.Get("baggage"); !strings.Contains(bag, "codebuddy.session_id="+convID) ||
+				!strings.Contains(bag, "codebuddy.conversation_request_id="+turnID) {
+				t.Errorf("baggage = %q，应包含会话与轮次 id（conv=%q turn=%q）", bag, convID, turnID)
+			}
 			for _, k := range []string{
 				"Origin", "Referer", "Accept-Language", "X-CodeBuddy-Request", "X-Machine-ID", "X-Session-ID",
-				"X-No-Enterprise-Id", "X-No-Department-Info", "X-No-User-Id", "X-No-Authorization", "X-Root-Request-ID",
-				"X-Refresh-Token", "X-Expert-Id", "X-Device-Token", "X-Moderation-Type", "X-Feature-Module",
+				"X-No-Enterprise-Id", "X-No-Department-Info", "X-No-User-Id", "X-No-Authorization",
+				"X-Refresh-Token", "X-Expert-Id", "X-Device-Token", "X-Moderation-Type",
 			} {
 				if v := req.Header.Values(k); len(v) > 0 {
 					t.Errorf("官方对话请求不带 %s，实际 %q", k, v)

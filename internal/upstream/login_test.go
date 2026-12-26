@@ -97,16 +97,12 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
 		loginWantHeader(t, h, "X-No-Department-Info", "true")
 		loginWantHeaderAbsent(t, h, "Authorization")
-		if !global {
-			devID := h.Get("X-Device-Id")
-			if !loginDeviceUUIDRe.MatchString(devID) {
-				t.Errorf("X-Device-Id = %q，应为小写 UUID v4", devID)
-			}
-			loginWantHeader(t, h, "X-Channel-Device-Id", devID)
-			loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
-		} else {
-			loginWantHeaderAbsent(t, h, "X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
+		devID := h.Get("X-Device-Id")
+		if !loginDeviceUUIDRe.MatchString(devID) {
+			t.Errorf("X-Device-Id = %q，应为小写 UUID v4", devID)
 		}
+		loginWantHeader(t, h, "X-Channel-Device-Id", devID)
+		loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
 	case loginKindToken:
 		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token",
 			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")

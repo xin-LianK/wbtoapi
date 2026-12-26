@@ -53,8 +53,8 @@ func TestReadTrimmedFile(t *testing.T) {
 	}
 }
 
-// TestReadDeviceTokenFileCache 文件读取缓存：路径空直接空；命中复用；过期重读；
-// 读失败清空并缓存错误。
+// TestReadDeviceTokenFileCache 文件读取缓存：路径空直接空；缓存期内复用；过期重读；
+// 读失败记 lastErr，恢复后清空。
 func TestReadDeviceTokenFileCache(t *testing.T) {
 	if got := readDeviceTokenFile(""); got != "" {
 		t.Errorf("空路径应返回空串，got %q", got)
@@ -65,8 +65,7 @@ func TestReadDeviceTokenFileCache(t *testing.T) {
 	if err := os.WriteFile(fp, []byte("tok-1"), 0o600); err != nil {
 		t.Fatalf("写文件: %v", err)
 	}
-	save := resetDeviceTokenFileCache(fp)
-	defer save()
+	invalidateDeviceTokenFileCache()
 
 	if got := readDeviceTokenFile(fp); got != "tok-1" {
 		t.Fatalf("首次读取 = %q", got)
@@ -80,19 +79,21 @@ func TestReadDeviceTokenFileCache(t *testing.T) {
 	}
 	// 过期后重读。
 	dtFileCache.mu.Lock()
-	dtFileCache.readAt = time.Now().Add(-deviceTokenFileTTL - time.Minute)
+	if ent := dtFileCache.entries[fp]; ent != nil {
+		ent.readAt = time.Now().Add(-deviceTokenFileTTL - time.Minute)
+	}
 	dtFileCache.mu.Unlock()
 	if got := readDeviceTokenFile(fp); got != "tok-2" {
 		t.Errorf("过期后应重读，got %q", got)
 	}
 
-	// 换路径触发重读；文件缺失 → 空 + lastErr。
+	// 文件缺失 → 空 + 记录 lastErr。
 	missing := filepath.Join(dir, "missing")
 	if got := readDeviceTokenFile(missing); got != "" {
 		t.Errorf("缺失文件应返回空串，got %q", got)
 	}
 	dtFileCache.mu.Lock()
-	if dtFileCache.lastErr == nil {
+	if ent := dtFileCache.entries[missing]; ent == nil || ent.lastErr == nil {
 		t.Error("读失败应记录 lastErr")
 	}
 	dtFileCache.mu.Unlock()
@@ -102,13 +103,18 @@ func TestReadDeviceTokenFileCache(t *testing.T) {
 		t.Fatalf("写文件: %v", err)
 	}
 	dtFileCache.mu.Lock()
-	dtFileCache.readAt = time.Now().Add(-deviceTokenFileTTL - time.Minute)
+	if ent := dtFileCache.entries[missing]; ent != nil {
+		ent.readAt = time.Now().Add(-deviceTokenFileTTL - time.Minute)
+	}
 	dtFileCache.mu.Unlock()
 	if got := readDeviceTokenFile(missing); got != "tok-3" {
 		t.Errorf("恢复后 = %q", got)
 	}
 	dtFileCache.mu.Lock()
-	lastErr := dtFileCache.lastErr
+	var lastErr error
+	if ent := dtFileCache.entries[missing]; ent != nil {
+		lastErr = ent.lastErr
+	}
 	dtFileCache.mu.Unlock()
 	if lastErr != nil {
 		t.Errorf("成功后应清空 lastErr，got %v", lastErr)

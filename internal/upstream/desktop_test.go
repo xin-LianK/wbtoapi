@@ -1022,14 +1022,14 @@ func TestDesktopExpertSequences(t *testing.T) {
 }
 
 // TestDesktopFingerprintFollowsClientVersion 事件指纹的版本跟 UA 用同一个客户端版本，commit / releaseDate
-// 按域取安装包的值（国内版 5.13.2、国际版 5.12.5），配了 client_version 也不变。
+// 按域取安装包的值（国内版 5.13.2、国际版 5.13.4），配了 client_version 也不变。
 func TestDesktopFingerprintFollowsClientVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name, domain, ver, commit string
 		released                  int64
 	}{
 		{"国内版", "", "5.13.2", "396a5079cb16c7d9d49ab5d5883f41eebff8c92c", 1797426483995},
-		{"国际版", "www.workbuddy.ai", "5.12.5", "fa32a818e8923b79bf4e17240ef9391f9ed128cb", 1797266313020},
+		{"国际版", "www.workbuddy.ai", "5.13.4", "82cc282b2b5e822760b39059de5cc49f834915c5", 1798102203497},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &auth.Auth{UID: "u-1", Domain: tc.domain}

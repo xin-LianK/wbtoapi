@@ -51,7 +51,7 @@ func TestDesktopProfileHeaders(t *testing.T) {
 	// 官方客户端完全不发的头：带了就是可识别的反代特征。
 	for _, k := range []string{
 		"Origin", "Referer", "Accept-Language",
-		"X-Machine-ID", "X-Session-ID", "X-Root-Request-ID",
+		"X-Machine-ID", "X-Session-ID",
 		// 插件域的「显式声明缺省」约定，桌面端 chat 从不发（有值才设）。
 		"X-No-User-Id", "X-No-Enterprise-Id", "X-No-Department-Info",
 		// auth-state / 签到专用，chat 链路的注入钩子（getRequestHeaders →

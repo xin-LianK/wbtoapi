@@ -9,29 +9,33 @@ package upstream
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
 
 // 官方取值依据：WorkBuddy 桌面端安装包（国内版 WorkBuddy 5.13.2、内置 CLI @tencent-ai/codebuddy-code
-// 2.185.0；国际版 WorkBuddy AI 5.12.5、内置 CLI 2.181.0）。对话、刷新令牌、模型目录由内置
+// 2.185.0；国际版 WorkBuddy AI 5.13.4、内置 CLI 2.185.0）。对话、刷新令牌、模型目录由内置
 // CLI 发；积分、签到、成长任务、旅行、上报由桌面端后台服务发。两者用同一套请求框架，UA 段序不同。
 const (
 	// defaultClientVersionCN / defaultClientVersionGlobal 两域桌面端版本（UA、X-IDE-Version 与 X-Client-Version）。
 	// config upstream.client_version 可覆盖（两域共用一个值，空 = 内置默认）。
 	// 国内版 5.13.2 与内置 CLI 2.185.0 是 2026-12-18 本机安装包（Windows 5.13.2）核对，头形状与 5.13.1
 	// （12-14 上游按 macOS arm64 5.13.1.46203104 静态解包）一致；
-	// 国际版 5.12.5 是 macOS arm64 稳定包 5.12.5.46571376（12-14 构建，12-16 上游定向解包核对）。
+	// 国际版 5.13.4 是 2026-12-26 上游解包核对（内置 CLI 2.185.0）。
 	defaultClientVersionCN     = "5.13.2"
-	defaultClientVersionGlobal = "5.12.5"
+	defaultClientVersionGlobal = "5.13.4"
 	// defaultCliVersionCN / defaultCliVersionGlobal 两域桌面端内置 CLI 的版本（UA 的 `CLI/<ver>` 段与
 	// extra_vars.harnessMetadata.harnessVersion）。config upstream.cli_version 可覆盖（两域共用一个值，空 = 内置默认）。
 	defaultCliVersionCN     = "2.185.0"
-	defaultCliVersionGlobal = "2.181.0"
+	defaultCliVersionGlobal = "2.185.0"
 	// deploymentType 两域 product.json 的 deploymentType。官方请求框架的 ProductEndpointHttpInterceptor
 	// 把它作为 X-Product 加到经过框架的每个请求上（对话、刷新令牌、模型目录、积分等都在内）。
 	deploymentType = "SaaS"
@@ -139,17 +143,27 @@ func (c *Client) refreshUserAgent(a *auth.Auth) string {
 }
 
 // resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
-// 优先级：auth.Auth.DeviceToken（每号）> Client.DeviceToken（config 全局）> 文件兜底。
-// 三者皆空/读失败则返回空串（调用方不注入该头，优雅降级）。
+// 优先级（动态实时源优先，防止账号 JSON 里落盘的陈旧静态值挡住新鲜 v3: 令牌）：
+//  1. Client.DeviceTokenFile（外部实时单文件或按号目录 <dir>/<uid>.txt，5 秒热读）
+//  2. auth.Auth.DeviceToken（账号级静态覆盖）
+//  3. Client.DeviceToken（config 全局静态兜底）
+//
+// 全部为空或读失败则返回空串（调用方不注入该头，优雅降级）。
 func (c *Client) resolveDeviceToken(a *auth.Auth) string {
+	if c != nil && c.DeviceTokenFile != "" {
+		uid := ""
+		if a != nil {
+			uid = a.UID
+		}
+		if tok, _ := readDeviceTokenSource(c.DeviceTokenFile, uid); tok != "" {
+			return tok
+		}
+	}
 	if a != nil && a.DeviceToken != "" {
 		return a.DeviceToken
 	}
 	if c != nil && c.DeviceToken != "" {
 		return c.DeviceToken
-	}
-	if c != nil && c.DeviceTokenFile != "" {
-		return readDeviceTokenFile(c.DeviceTokenFile)
 	}
 	return ""
 }
@@ -166,8 +180,8 @@ func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 }
 
 // frameworkHeaders 官方请求框架（restOperations）给非对话请求加的头：axios 的 Accept、框架默认的
-// X-Requested-With，以及各拦截器补的头——CommonHeaderHttpInterceptor 的 X-Request-ID（32 位
-// 十六进制，每个请求新生成）、ProductEndpointHttpInterceptor 的 X-Product、UA、
+// X-Requested-With，以及各拦截器补的头——CommonHeaderHttpInterceptor 的 X-Request-ID（UUID v4
+// 去连字符，32 位十六进制，每个请求新生成）、ProductEndpointHttpInterceptor 的 X-Product、UA、
 // AuthenticationHttpInterceptor 的账号头（Authorization、X-User-Id、企业号的 X-Enterprise-Id 与同值的
 // X-Tenant-Id、X-Domain，账号有部门全名时的 X-Department-Info）。
 // Content-Type 只在 GET 以外的请求上设（官方 GET 不带，POST 都带 JSON 体；网关几个不带体的 POST
@@ -182,7 +196,7 @@ func (c *Client) frameworkHeaders(req *http.Request, a *auth.Auth, ua string) {
 	}
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	if req.Header.Get("X-Request-ID") == "" {
-		req.Header.Set("X-Request-ID", session.NewMessageID())
+		req.Header.Set("X-Request-ID", session.NewUUIDv4Hex())
 	}
 	req.Header.Set("X-Product", deploymentType)
 	if ua != "" {
@@ -234,6 +248,7 @@ type ChatMeta struct {
 	ConversationID        string // X-Conversation-ID：入站对话由 handler 定好（session.OutboundConversationID）；空则新生成
 	ConversationRequestID string // X-Conversation-Request-ID：聚合主键，必发
 	MessageID             string // X-Conversation-Message-ID / X-Request-ID：空则 ChatHeaders 内部新生成；指定时与 harnessMetadata 同源
+	ClientSendTime        int64  // baggage 里的 workbuddy.client_send_time（Unix 毫秒）；<=0 时由 ChatHeaders 取当前时刻
 	// HarnessStep 当前对话轮内的步骤位置（extra_vars.harnessMetadata 的 stepIndex 与上一步消息 id）；
 	// nil 按首步（stepIndex=0，无 previous）处理。见 session.HarnessTracker。
 	HarnessStep    *session.HarnessStep
@@ -277,11 +292,21 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	req.Header.Set("User-Agent", c.userAgent(a))
 	// AccessToken 加锁快照：keepalive 定时刷新会在 a.mu 内改写它，锁外直读构成数据竞争
 	// （见 auth.AccessTokenValue 注释）。
-	if at := a.AccessTokenValue(); at != "" {
+	at := a.AccessTokenValue()
+	if at != "" {
 		req.Header.Set("Authorization", "Bearer "+at)
 	}
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
+	}
+	// 5.13.2 真机抓包与内置 CLI runIdentityHeaders()（模块 25255）：桌面端 ACP 主会话携带
+	// X-Auth-Method: bearer 与 base64(JSON) 的 X-Userinfo（含 uin、可选 owner_uin、token_source）。
+	// client_name="SaaS" 旧行为保持不发。
+	if c.attributionClientName() != "SaaS" && at != "" && a.UID != "" {
+		req.Header.Set("X-Auth-Method", "bearer")
+		if ui := encodeChatUserinfo(a); ui != "" {
+			req.Header.Set("X-Userinfo", ui)
+		}
 	}
 	// 安全红线：绝不在 chat 请求里携带 X-Refresh-Token。
 	// 企业号带企业 ID 与 cli2api、dsh-workbuddy-connect 的对话头一致；国际版企业号本仓库未实测。
@@ -296,8 +321,12 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	req.Header.Set("X-Agent-Intent", "craft")
 	req.Header.Set("X-Agent-Type", "main")
 	req.Header.Set("X-Agent-Runtime", agentRuntime)
-	if a == nil || !a.IsGlobal() {
-		req.Header.Set("X-Agent-Core", agentCore)
+	req.Header.Set("X-Agent-Core", agentCore)
+	// 5.13.2 渲染进程 use-claw-control 对普通桌面本地任务设置 featureModule="local-task"，
+	// 经 CLI resolveFeatureModule 写入 X-Feature-Module: local-task（实包与真机抓包双证）。
+	// client_name="SaaS" 旧行为保持不发。
+	if c.attributionClientName() != "SaaS" {
+		req.Header.Set("X-Feature-Module", "local-task")
 	}
 	req.Header.Set("X-Private-Data", c.privateDataValue(a))
 	req.Header.Set("X-Product", deploymentType)
@@ -434,9 +463,8 @@ func (c *Client) applyLegacyChatHeaders(req *http.Request, a *auth.Auth) {
 // local-agent。国际版 5.8.4 内置的 2.161.0 没有这个头，网关 2026-10-31 随国际版换到 5.9.4 起两域都发。
 const agentRuntime = "local-agent"
 
-// agentCore 对话和联网搜索的 X-Agent-Core：内置 CLI 2.185.0（国内版桌面端 5.13.1）起在模型请求与
-// buildConversationHeaders 固定写入 "agent-cli"；国际版桌面端 5.12.4 / 5.12.5 内置的 CLI 2.181.0 尚未引入，
-// 暂仅对国内版发送（2026-12-14 上游静态解包核对，未在线实测）。
+// agentCore 对话和联网搜索的 X-Agent-Core：内置 CLI 2.185.0（国内版 5.13.2、国际版 5.13.4 均内置）
+// 在模型请求与 buildConversationHeaders 固定写入 "agent-cli"。
 const agentCore = "agent-cli"
 
 // chatDomain chat 出站的 X-Domain：国际版固定 www.workbuddy.ai（与国际版登录域相同，不回退
@@ -474,7 +502,8 @@ func (c *Client) privateDataValue(a *auth.Auth) string {
 //     入站 conversationRequestID 非法时 TraceId 回落 messageID（恒 32 hex），SpanId 每条消息
 //     随机新生成。traceparent 只认 32 位小写 hex，16 位的左补零。
 //
-// 官方主对话不发 X-Root-Request-ID（只有子代理带），这里也不发。
+// 官方 5.13.2 内置 CLI 对主会话（!parentSessionId）在每轮将 session.meta.rootRequestId 置为
+// conversationRequestId，并经 resolveRootRequestId 发出 X-Root-Request-ID（与 X-Conversation-Request-ID 同值）。
 func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 	convReqID := meta.ConversationRequestID
 	if convReqID == "" {
@@ -496,6 +525,9 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 		req.Header.Set("X-Conversation-ID", meta.ConversationID)
 	}
 	req.Header.Set("X-Conversation-Request-ID", convReqID)
+	if c.attributionClientName() != "SaaS" {
+		req.Header.Set("X-Root-Request-ID", convReqID)
+	}
 	req.Header.Set("X-Conversation-Message-ID", messageID)
 	req.Header.Set("X-Request-ID", messageID)
 	traceID := meta.TraceID
@@ -519,6 +551,89 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 	}
 	req.Header.Set("traceparent", "00-"+w3cTrace+"-"+spanID+"-01")
 	req.Header.Set("b3", strings.ToLower(b3Trace)+"-"+spanID+"-1")
+	if c.attributionClientName() != "SaaS" {
+		if bag := buildChatBaggage(meta.ConversationID, convReqID, meta.ClientSendTime); bag != "" {
+			req.Header.Set("baggage", bag)
+		}
+	}
+}
+
+// encodeChatUserinfo 按官方内置 CLI 模块 25255 runIdentityHeaders() 构造 X-Userinfo 的 base64 值：
+// 键顺序对齐 JS 字面量 { uin, [owner_uin], token_source: "bearer" }。
+func encodeChatUserinfo(a *auth.Auth) string {
+	if a == nil || a.UID == "" {
+		return ""
+	}
+	type userinfoPayload struct {
+		UIN         string `json:"uin"`
+		OwnerUIN    string `json:"owner_uin,omitempty"`
+		TokenSource string `json:"token_source"`
+	}
+	raw, err := json.Marshal(userinfoPayload{UIN: a.UID, OwnerUIN: a.EnterpriseID, TokenSource: "bearer"})
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+const maxBaggageBytes = 8192
+
+// buildChatBaggage 构造官方桌面端 5.13.x 对话请求的 W3C baggage 头。
+func buildChatBaggage(convID, convReqID string, clientSendTimeMs int64) string {
+	if clientSendTimeMs <= 0 {
+		clientSendTimeMs = time.Now().UnixMilli()
+	}
+	parts := make([]string, 0, 8)
+	parts = append(parts, "buddyId=", "buddyName=")
+	if isLowerHex32(convReqID) {
+		parts = append(parts, "workbuddy.prompt_request_id="+convReqID)
+	}
+	parts = append(parts, "workbuddy.client_send_time="+strconv.FormatInt(clientSendTimeMs, 10))
+	if convID != "" {
+		parts = append(parts, "codebuddy.session_id="+encodeBaggageValue(convID))
+	}
+	parts = append(parts, "workbuddy.client_platform=pc")
+	if convReqID != "" {
+		parts = append(parts, "codebuddy.conversation_request_id="+encodeBaggageValue(convReqID))
+	}
+	parts = append(parts, "x-agent-intent=craft")
+	bag := strings.Join(parts, ",")
+	if len(bag) > maxBaggageBytes {
+		return ""
+	}
+	return bag
+}
+
+func isLowerHex32(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		ch := s[i]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// encodeBaggageValue 复刻 JS encodeURIComponent（W3C baggage 键值编码）。
+func encodeBaggageValue(s string) string {
+	const upperHex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(upperHex[c>>4])
+			b.WriteByte(upperHex[c&0x0f])
+		}
+	}
+	return b.String()
 }
 
 // validTraceID 判断 B3 TraceId 是否合法：16 或 32 位 hex（大小写均可）。
@@ -744,6 +859,9 @@ func (c *Client) authServiceHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Encoding", acceptEncodingAxios)
 	req.Header.Set("Content-Type", "application/json")
+	// AuthService 自己的 axios 实例不经 CommonHeaderHttpInterceptor，X-Request-ID 由统一出站头
+	// 提供者 tls-verification.js 的 generateRequestId 生成：randomBytes(16).toString("hex")，
+	// 不是 UUID v4（与请求框架的 CommonHeaderHttpInterceptor 不同）。
 	req.Header.Set("X-Request-ID", session.NewMessageID())
 	switch {
 	case c != nil && c.UserAgent != "":

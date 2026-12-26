@@ -11,9 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
@@ -118,30 +116,30 @@ func TestDeviceTokenNotInjected_WhenEmpty(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFromConfigOrFile_Overrides 优先级：auth > config > 文件。
-// auth 有值时覆盖 config；auth 空时 config 兜底；auth 与 config 皆空时读文件。
+// TestDeviceTokenFromConfigOrFile_Overrides 优先级：文件（实时/按号目录）> auth > config。
 func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
 	if err := os.WriteFile(fp, []byte("tok-from-file\n"), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
+	missing := filepath.Join(dir, "no-such-token")
 
 	cases := []struct {
 		name string
+		file string
 		auth string
 		cfg  string
 		want string
 	}{
-		{"auth_over_config", "tok-auth", "tok-config", "tok-auth"},
-		{"config_when_auth_empty", "", "tok-config", "tok-config"},
-		{"file_when_auth_and_config_empty", "", "", "tok-from-file"},
+		{"file_over_auth_and_config", fp, "tok-auth", "tok-config", "tok-from-file"},
+		{"auth_over_config_when_file_missing", missing, "tok-auth", "tok-config", "tok-auth"},
+		{"config_when_auth_empty", missing, "", "tok-config", "tok-config"},
+		{"empty_when_all_empty", missing, "", "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 每个用例用独立缓存：device token 文件缓存 5 分钟，case 间会串扰。
-			save := resetDeviceTokenFileCache(fp)
-			defer save()
+			invalidateDeviceTokenFileCache()
 			a := &auth.Auth{AccessToken: "at", UID: "u1", DeviceToken: tc.auth}
 			var got string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +154,7 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 				ChatBaseCN:      srv.URL,
 				BillingBaseCN:   srv.URL,
 				DeviceToken:     tc.cfg,
-				DeviceTokenFile: fp,
+				DeviceTokenFile: tc.file,
 			}
 			// 通用 billing 请求不带设备头（对齐官方：只有签到带）。这里要测的是
 			// 「令牌从哪来」的优先级，直接用签到那条注入钩子。
@@ -174,44 +172,17 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFileTooLarge 文件超过 1KB 时忽略不注入。
+// TestDeviceTokenFileTooLarge 文件超过 4KB 时忽略不注入。
 func TestDeviceTokenFileTooLarge(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
-	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 2048)), 0o600); err != nil {
+	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 8192)), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
-	save := resetDeviceTokenFileCache(fp)
-	defer save()
+	invalidateDeviceTokenFileCache()
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	c := &Client{DeviceTokenFile: fp}
 	if tok := c.resolveDeviceToken(a); tok != "" {
 		t.Errorf("resolveDeviceToken() = %q want empty (file too large)", tok)
-	}
-}
-
-// resetDeviceTokenFileCache 替换全局 device token 文件缓存并返回恢复函数。
-// 文件缓存 5 分钟 TTL，测试间需清空避免串扰。
-func resetDeviceTokenFileCache(path string) (restore func()) {
-	dtFileCache.mu.Lock()
-	origPath := dtFileCache.path
-	origTok := dtFileCache.token
-	origRead := dtFileCache.readAt
-	origErr := dtFileCache.lastErr
-	dtFileCache.path = path
-	dtFileCache.token = ""
-	dtFileCache.readAt = time.Time{}
-	dtFileCache.lastErr = nil
-	dtFileCache.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			dtFileCache.mu.Lock()
-			dtFileCache.path = origPath
-			dtFileCache.token = origTok
-			dtFileCache.readAt = origRead
-			dtFileCache.lastErr = origErr
-			dtFileCache.mu.Unlock()
-		})
 	}
 }
