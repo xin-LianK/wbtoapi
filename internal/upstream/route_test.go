@@ -159,7 +159,7 @@ func (f *routeFixture) acct(t *testing.T, uid, realm string, enterprise bool) *a
 }
 
 // routeExempt 带号参数但不发号的请求的方法：只拼请求头的，本地记录状态的，和取官方静态站点公开内容的（不带号，走默认线路）。
-var routeExempt = []string{"BillingHeaders", "ChatHeaders", "NoteRefresh401Rejected", "RefreshHeaders", "HomeScenes", "PickPlaybookCase", "PickWorkingScenes"}
+var routeExempt = []string{"AccountDeviceTokenStatus", "BillingHeaders", "ChatHeaders", "NoteRefresh401Rejected", "RefreshHeaders", "HomeScenes", "PickPlaybookCase", "PickWorkingScenes"}
 
 // TestRouteAllAccountMethods 每个带号参数的公开方法发出的请求都经这个号的代理，带凭证的请求都标了线路；
 // 新加了带号参数的方法却没列进来，这个测试会失败。
@@ -212,10 +212,12 @@ func TestRouteAllAccountMethods(t *testing.T) {
 		"GlobalCompleteRegistration": func(c *Client) { _, _ = c.GlobalCompleteRegistration(g) },
 		"GlobalFetchCountries":       func(c *Client) { _, _ = c.GlobalFetchCountries(g, true) },
 		"GlobalRegisterStatus":       func(c *Client) { _, _, _, _ = c.GlobalRegisterStatus(g) },
+		"CheckSessionStatus":         func(c *Client) { _, _ = c.CheckSessionStatus(ctx, a) },
 		"GlobalSubmitRegion":         func(c *Client) { _ = c.GlobalSubmitRegion(g, GlobalCountry{Code: "344", IOS2: "HK"}) },
 		"GrowthRedeemTier":           func(c *Client) { _ = c.GrowthRedeemTier(a, "t1", 1) },
 		"GrowthStreak":               func(c *Client) { _, _ = c.GrowthStreak(a) },
 		"GrowthStreakFull":           func(c *Client) { _, _ = c.GrowthStreakFull(a) },
+		"HeartbeatSession":           func(c *Client) { _, _ = c.HeartbeatSession(ctx, a) },
 		"HeatmapYesterdayMissed":     func(c *Client) { _, _ = c.HeatmapYesterdayMissed(a) },
 		"ListTasks":                  func(c *Client) { _, _ = c.ListTasks(a) },
 		"ListTasksMP":                func(c *Client) { _, _ = c.ListTasksMP(a) },
@@ -238,6 +240,7 @@ func TestRouteAllAccountMethods(t *testing.T) {
 		"ReportChatActivityModel": func(c *Client) { _ = c.ReportChatActivityModel(a, "c1", "r1", "glm-5.2", "GLM-5.2") },
 		"ReportDesktopEvent":      func(c *Client) { _ = c.ReportDesktopEvent(a, DesktopEvent{"eventCode": "x"}) },
 		"ReportMPEvent":           func(c *Client) { _ = c.ReportMPEvent(a, map[string]any{"eventCode": "x"}) },
+		"ReportSession":           func(c *Client) { _ = c.ReportSession(ctx, a) },
 		"ReportWebEvent":          func(c *Client) { _ = c.ReportWebEvent(a, "x", "https://www.workbuddy.cn/", "id", "名字") },
 		"RunNightChats":           func(c *Client) { _, _ = c.RunNightChats(a, 1) },
 		"SchoolVouchers":          func(c *Client) { _, _ = c.SchoolVouchers(a) },

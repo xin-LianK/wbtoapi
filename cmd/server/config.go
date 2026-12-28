@@ -46,6 +46,9 @@ type Config struct {
 		// UpdateCheck 每 6 小时读取一次 GitHub 上的更新日志，有新版本时面板提醒；缺省 true。
 		// 热生效（经 livecfg 快照）。
 		UpdateCheck bool `json:"update_check"`
+		// Announcements 每 15 分钟读取一次官方公告（主源 GitHub Raw，备用 jsDelivr），有新公告时面板弹窗提醒；缺省 true。
+		// 热生效（经 livecfg 快照）。
+		Announcements bool `json:"announcements"`
 	} `json:"panel"`
 
 	Logging struct {
@@ -128,7 +131,10 @@ type Config struct {
 		//   - 开关与取值解耦：禁用时仍保留用户显式配的小时，重新启用无需补配。
 		//   - 无需猜测哨兵（[-1] 之类），非法小时一律报错并提示改用本开关。
 		// 旧 config 里的该键因 JSON 未知字段而自然忽略，不报错。
-		CheckinEnabled   bool `json:"checkin_enabled"`   // 缺省 true；false = 关签到
+		CheckinEnabled bool `json:"checkin_enabled"` // 缺省 true；false = 关签到
+		// CheckinOnAdd 面板添加 / 导入账号完成后是否立即触发一次每日签到（缺省 false）。
+		// 默认关闭：新号入池后不再立刻紧接着发签到请求，交由定时签到错峰执行。热生效。
+		CheckinOnAdd     bool `json:"checkin_on_add"`
 		TravelEnabled    bool `json:"travel_enabled"`    // 缺省 true；false = 完全停猫猫旅行
 		ActivityEnabled  bool `json:"activity_enabled"`  // 缺省 true；false = 停活跃上报
 		KeepaliveEnabled bool `json:"keepalive_enabled"` // 缺省 true；false = 关 token 保活
@@ -178,6 +184,11 @@ type Config struct {
 		// （见 scheduler/liveness.go）。余额不足、风控、禁用、暂停选号的号不测。
 		LivenessEnabled bool `json:"liveness_enabled"` // 缺省 true；false = 关闭
 		LivenessMinutes int  `json:"liveness_minutes"` // 缺省 30；<=0 回落 30
+
+		// 桌面端会话上报与心跳：登录后发一次 sessions/report，随后按周期发 sessions/heartbeat
+		// （尊重服务端返回的 next_heartbeat_seconds，10s–3600s）；不轮换 refreshToken。热生效。
+		SessionHeartbeatEnabled bool `json:"session_heartbeat_enabled"` // 缺省 true；false = 关闭
+		SessionHeartbeatMinutes int  `json:"session_heartbeat_minutes"` // 缺省 30；<=0 回落 30
 	} `json:"schedule"`
 
 	Global struct {
@@ -231,10 +242,11 @@ type Config struct {
 		IDEVersion string `json:"ide_version"`
 		// Product X-Product 取值，空 = "SaaS"（不是产品名 WorkBuddy）。
 		Product string `json:"product"`
-		// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底；空 = 不注入。官方只在签到请求上
-		// 带它，网关同样只在签到（和小程序接口）上带。每号 auth 文件的 device_token 键优先于本项。
+		// DeviceToken 设备令牌（X-Device-Token 头）静态全局兜底；空 = 不注入。
+		// 解析按实时源优先：按号推送 API > device_token_file（外部实时文件/按号目录）>
+		// 全局推送 API > 账号文件里的 device_token > 本项。未配置时不发，绝不伪造。
 		DeviceToken string `json:"device_token"`
-		// DeviceTokenFile device token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
+		// DeviceTokenFile 外部实时设备令牌路径（5 秒热读缓存，单文件上限 64 KiB，支持单文件与按号目录 <dir>/<uid>.txt）。
 		DeviceTokenFile string `json:"device_token_file"`
 		// ChatDeviceToken 是否把 X-Device-Token 注入 chat 请求（默认 false）。
 		// 官方桌面端 chat 不带此头；仅在需要验证「上游是否按设备绑定账号」时打开。
@@ -507,18 +519,19 @@ type Config struct {
 	} `json:"update"`
 
 	// 解析后
-	SoftRateDur            time.Duration `json:"-"`
-	SoftRateMaxDur         time.Duration `json:"-"`
-	BreakerCooldownDur     time.Duration `json:"-"`
-	BreakerCooldownMaxD    time.Duration `json:"-"`
-	DegradeCooldownDur     time.Duration `json:"-"`
-	DegradeCooldownMaxD    time.Duration `json:"-"`
-	SessionTTL             time.Duration `json:"-"`
-	SessionGCInterval      time.Duration `json:"-"`
-	BalanceRefreshInterval time.Duration `json:"-"` // 0 = 不启动（enabled=false）
-	TaskSweepInterval      time.Duration `json:"-"` // 0 = 不启动（task_sweep_enabled=false）
-	LivenessInterval       time.Duration `json:"-"` // 定时测活间隔；0 = 关闭（liveness_enabled=false）
-	ExpiringSoonDur        time.Duration `json:"-"`
+	SoftRateDur              time.Duration `json:"-"`
+	SoftRateMaxDur           time.Duration `json:"-"`
+	BreakerCooldownDur       time.Duration `json:"-"`
+	BreakerCooldownMaxD      time.Duration `json:"-"`
+	DegradeCooldownDur       time.Duration `json:"-"`
+	DegradeCooldownMaxD      time.Duration `json:"-"`
+	SessionTTL               time.Duration `json:"-"`
+	SessionGCInterval        time.Duration `json:"-"`
+	BalanceRefreshInterval   time.Duration `json:"-"` // 0 = 不启动（enabled=false）
+	TaskSweepInterval        time.Duration `json:"-"` // 0 = 不启动（task_sweep_enabled=false）
+	LivenessInterval         time.Duration `json:"-"` // 定时测活间隔；0 = 关闭（liveness_enabled=false）
+	ExpiringSoonDur          time.Duration `json:"-"`
+	SessionHeartbeatInterval time.Duration `json:"-"` // 桌面端会话心跳间隔；0 = 关闭（session_heartbeat_enabled=false）
 	// CostExploreIntervalDur 解析后的 costTier 探索窗口（issue #136）；0 = 关停。
 	CostExploreIntervalDur time.Duration `json:"-"`
 	// InFlightWaitDur 解析后的排队等空位上限；0 = 不等。
@@ -545,6 +558,7 @@ func Default() *Config {
 	c.Server.ReadTimeout = "300s"
 	c.Panel.PackageDetailLimit = 5
 	c.Panel.UpdateCheck = true
+	c.Panel.Announcements = true
 	c.Logging.RequestArchiveEnabled = true
 	c.Logging.RequestRetentionDays = 7
 	c.Logging.RequestArchiveMaxMB = 100
@@ -590,6 +604,8 @@ func Default() *Config {
 	c.Schedule.TaskDiscoverAutoRun = true
 	c.Schedule.LivenessEnabled = true
 	c.Schedule.LivenessMinutes = 30
+	c.Schedule.SessionHeartbeatEnabled = true
+	c.Schedule.SessionHeartbeatMinutes = 30
 	c.Upstream.TimeoutSeconds = 120
 	// TLSFingerprint 缺省 true（伪装官方客户端的 TLS 指纹）；键缺席保留 true，显式 false 才关。
 	c.Upstream.TLSFingerprint = true
@@ -1140,6 +1156,13 @@ func (c *Config) normalize() error {
 			c.Schedule.LivenessMinutes = 30
 		}
 		c.LivenessInterval = time.Duration(c.Schedule.LivenessMinutes) * time.Minute
+	}
+	// 桌面端会话心跳同理：启用时 minutes<=0 回落默认 30；关闭时 interval 保持 0。
+	if c.Schedule.SessionHeartbeatEnabled {
+		if c.Schedule.SessionHeartbeatMinutes <= 0 {
+			c.Schedule.SessionHeartbeatMinutes = 30
+		}
+		c.SessionHeartbeatInterval = time.Duration(c.Schedule.SessionHeartbeatMinutes) * time.Minute
 	}
 	if err := c.validateScheduleHours(); err != nil {
 		return err

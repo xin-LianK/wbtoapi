@@ -135,6 +135,22 @@ func TestImportCNBranches(t *testing.T) {
 		}
 	})
 
+	t.Run("签到失败不误标已签", func(t *testing.T) {
+		p, up, _ := newLoginPanel(t)
+		p.cfg.Live = livecfg.New(livecfg.Snapshot{CheckinOnAdd: true})
+		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"checkin boom"}`))
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(55, 100)))
+		item := `{"auth":{"accessToken":"at-imp3","refreshToken":"rt-imp3","domain":"www.codebuddy.cn"},` +
+			`"account":{"uid":"u-imp3","nickname":"失败导入号"}}`
+		resp := postFile(t, p, "/panel/api/import", []byte(item))
+		if resp["imported"] != float64(1) {
+			t.Fatalf("导入结果不对: %v", resp)
+		}
+		if st := mustStatus(t, p, "u-imp3"); st.CheckinDone || st.Credits != 55 {
+			t.Fatalf("签到失败不应标 CheckinDone=true，但应照常查余额: %+v", st)
+		}
+	})
+
 	t.Run("写盘失败记 skipped", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root 下权限位不生效")
@@ -154,7 +170,7 @@ func TestImportCNBranches(t *testing.T) {
 			t.Fatalf("结果不对: %v", resp)
 		}
 		errs, _ := resp["errors"].([]any)
-		if len(errs) != 1 || !strings.Contains(errs[0].(string), "save auth failed") {
+		if len(errs) != 1 || !strings.Contains(errs[0].(string), "保存凭证失败") {
 			t.Fatalf("错误原因不对: %v", resp["errors"])
 		}
 	})
@@ -179,10 +195,10 @@ func TestImportGlobalBranches(t *testing.T) {
 		t.Fatalf("导入结果不对: %v", resp)
 	}
 	text := logs.String()
-	if !strings.Contains(text, "注册激活 uid=u-imp-g 完成") {
+	if !strings.Contains(text, "注册激活 uid=u-imp-g (文件 1 · 对象) 完成") {
 		t.Fatalf("缺少注册激活成功日志: %q", text)
 	}
-	if !strings.Contains(text, "trial uid=u-imp-g 已领") {
+	if !strings.Contains(text, "trial uid=u-imp-g (文件 1 · 对象) 已领") {
 		t.Fatalf("缺少 trial 已领日志: %q", text)
 	}
 	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, resourcePathGlobal, "")); got != 1 {

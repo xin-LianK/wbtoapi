@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react'
 import { Button, Tooltip } from '@heroui/react'
-import { isFrozen, type Health } from '../../lib/accounts'
+import { isFrozen, isSessionExpired, type Health } from '../../lib/accounts'
 import type { Account } from '../../lib/types'
 import type { AccountAction } from './useAccountActions'
 
@@ -26,6 +26,7 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
   busy: string | null
   run: (a: Account, action: AccountAction) => void
 }) {
+  const expired = isSessionExpired(a)
   const btn = (action: AccountAction, label: string, opts: { variant?: 'ghost' | 'primary'; className?: string; ariaLabel?: string } = {}) => (
     <Button
       size="sm"
@@ -45,7 +46,8 @@ export function AccountButtons({ a, health, busy, run, nowrap, compact, extra }:
       {a.enterprise ? btn('balance', '额度', { ariaLabel: '刷新企业版分配额度' }) : btn('balance', '余额')}
       {!a.enterprise && a.realm !== 'global' && btn('tasks', '任务')}
       {btn('liveness', '测活', { ariaLabel: '测活：给这个号发一条最短的对话，看它现在能不能用' })}
-      {isFrozen(health) ? btn('revive', '解冻', { variant: 'primary' })
+      {expired ? btn('relogin', '重新登录', { variant: 'primary' })
+        : isFrozen(health) ? btn('revive', '解冻', { variant: 'primary' })
         : a.paused ? btn('resume', '恢复选号', { variant: 'primary' })
         : (
           <Tooltip delay={300}>

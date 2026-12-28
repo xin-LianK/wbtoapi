@@ -51,6 +51,20 @@ func ResolveConversationID(body []byte) string {
 	return strOrEmpty(obj["conversationId"])
 }
 
+// ExtractPromptCacheKey 提取客户端显式传入的顶层 prompt_cache_key（无则为空）。
+func ExtractPromptCacheKey(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var p struct {
+		PromptCacheKey any `json:"prompt_cache_key"`
+	}
+	if json.Unmarshal(body, &p) != nil {
+		return ""
+	}
+	return strOrEmpty(p.PromptCacheKey)
+}
+
 // cryptoRandRead 供测试替换（默认 crypto/rand.Read），用于覆盖熵源故障回退。
 var cryptoRandRead = cryptorand.Read
 

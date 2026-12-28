@@ -13,7 +13,7 @@ import { logArchiveQuery, type LevelFilter, type LogChannel } from './logs'
 import { rangeKey, rangeQuery, type TimeRange } from './timerange'
 import { SEEN_VERSION_KEY, readStored, updateBusy } from './update'
 import type {
-  CompensationResp, ConfigResp, CreditLogResp, GroupsResp, KeysResp, LogArchiveResp, LogEntry, LogStorage, Model, Overview, PackageAccount, ProbesResp, ProxiesResp, QueueState,
+  AnnouncementsResp, CompensationResp, ConfigResp, CreditLogResp, DeviceTokenStatus, GroupsResp, KeysResp, LogArchiveResp, LogEntry, LogStorage, Model, Overview, PackageAccount, ProbesResp, ProxiesResp, QueueState,
   RequestEvent, RequestMetrics, Task, UsageResp, VersionResp, VoucherAccount,
 } from './types'
 
@@ -50,6 +50,9 @@ export const qk = {
   vouchers: ['vouchers'] as const,
   compensation: ['compensation'] as const,
   version: ['version'] as const,
+  deviceToken: ['device_token'] as const,
+  accountDeviceToken: (uid: string) => ['account_device_token', uid] as const,
+  announcements: ['announcements'] as const,
 }
 
 /** 总览（账号池）：账号池页 5 秒一刷，其余页面只给侧栏状态用，30 秒一刷 */
@@ -288,6 +291,26 @@ export function useCompensation(enabled: boolean) {
  * 带上本浏览器上次看过的版本（没有记录时带 none），网关据此返回升级后的「本次更新」；在发请求时才读，
  * 弹窗关掉后下一次就不再带旧版本。
  */
+/** 外部设备令牌（X-Device-Token）脱敏状态：仅添加国内版账号弹窗打开时查询 */
+export function useDeviceToken(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.deviceToken,
+    queryFn: () => api<DeviceTokenStatus>('device_token'),
+    enabled,
+    staleTime: 10_000,
+  })
+}
+
+/** 单个账号实际命中的外部设备令牌脱敏状态：打开账号详情抽屉时查询 */
+export function useAccountDeviceToken(uid: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.accountDeviceToken(uid ?? ''),
+    queryFn: () => api<DeviceTokenStatus>(acct(uid!, 'device_token')),
+    enabled: enabled && !!uid,
+    staleTime: 10_000,
+  })
+}
+
 export function useVersion() {
   return useQuery({
     queryKey: qk.version,
@@ -297,5 +320,17 @@ export function useVersion() {
     },
     // 一键更新进行中（含重启时连不上）每 0.8 秒看一次进度（服务器上几 MB 的安装包一两秒就下完），平时 30 分钟一次
     refetchInterval: (q) => (updateBusy(q.state.data?.self_update) ? 800 : 30 * 60_000),
+  })
+}
+
+/**
+ * 官方公告：5 分钟读取一次网关内存里的已筛选结果（网关自己 15 分钟才拉一次远端）。
+ * 标签页切到后台时自动暂停。
+ */
+export function useAnnouncements() {
+  return useQuery({
+    queryKey: qk.announcements,
+    queryFn: () => api<AnnouncementsResp>('announcements'),
+    refetchInterval: 5 * 60_000,
   })
 }

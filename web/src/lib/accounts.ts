@@ -273,6 +273,17 @@ export function livenessSummary(r: LivenessResult): string {
   return '不通' + (r.status ? '（' + r.status + '）' : '') + (r.error ? '：' + r.error : '')
 }
 
+/** 手动禁用（面板点禁用）的 disabled_reason 标记 */
+export const MANUAL_DISABLE_REASON = 'manual disable (panel)'
+
+/** 会话彻底失效的禁用原因：这类账号在行上直接给「重新登录」而非「解冻」 */
+export const SESSION_DEAD_REASONS = new Set(['12153 session dead', 'refresh session dead'])
+
+/** 账号是否因登录态失效而禁用（应引导原账号重新登录，而非仅点解冻） */
+export function isSessionExpired(a: Pick<Account, 'disabled' | 'disabled_reason' | 'session_revoked'>): boolean {
+  return !!a.disabled && (SESSION_DEAD_REASONS.has(a.disabled_reason ?? '') || !!a.session_revoked)
+}
+
 /** 单测弹窗里能换的模型：这个号所在域的目录（企业专属的只给企业号），去掉「cn:」「global:」前缀 */
 export function livenessModels(models: Model[], a: Pick<Account, 'realm' | 'enterprise'>): string[] {
   const prefix = (a.realm === 'global' ? 'global' : 'cn') + ':'

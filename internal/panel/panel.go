@@ -66,9 +66,10 @@ type Config struct {
 	// UpdateURL 更新检查读取的远端更新日志地址；空 = GitHub 上 main 分支的 docs/CHANGELOG.md（测试可替换）。
 	UpdateURL string
 	// SelfUpdater 一键更新（下载新版到数据目录并原地重启，internal/selfupdate）；
-	// nil = 面板不提供一键更新。与 Updater（版本检查 internal/update）是两件事：
-	// 前者换二进制，后者只查是否有新版并透出更新日志。
+	// nil = 面板不提供一键更新。
 	SelfUpdater *selfupdate.Updater
+	// AnnouncementURLs 公告源地址列表（按序主备回退）；空 = GitHub Raw + jsDelivr 镜像（测试可替换）。
+	AnnouncementURLs []string
 
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
@@ -167,6 +168,8 @@ type Panel struct {
 	// releases 内嵌更新日志的解析结果；upd 后台更新检查的最近结果（update.go）。
 	releases []changelog.Release
 	upd      updateState
+	// ann 后台官方公告拉取的最近结果（announcements.go）。
+	ann announcementState
 }
 
 // tryLockAccount 尝试锁定账号的任务执行；已在执行返回 false。
@@ -200,6 +203,7 @@ const loginTTL = 15 * time.Minute
 
 // loginSession 进行中的 OAuth 会话：创建时刻 + realm（cn/global，用于落盘与端点切换）。
 type loginSession struct {
+	target  *auth.Auth // 重新登录绑定原账号，普通添加为 nil
 	created time.Time
 	realm   string              // "cn" / "global"，缺省 cn
 	trace   upstream.LoginTrace // 这次登录的链路（发起授权时生成，轮询、取账号沿用）
@@ -242,6 +246,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
 	p.mux.HandleFunc("GET /panel/api/version", p.withAuth(p.version))
 	p.mux.HandleFunc("POST /panel/api/version/check", p.withAuth(p.versionCheck))
+	p.mux.HandleFunc("GET /panel/api/announcements", p.withAuth(p.announcements))
+	p.mux.HandleFunc("POST /panel/api/announcements/check", p.withAuth(p.announcementsCheck))
 	p.mux.HandleFunc("POST /panel/api/update", p.withAuth(p.selfUpdate))
 	p.mux.HandleFunc("POST /panel/api/update/rollback", p.withAuth(p.selfUpdateRollback))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))
@@ -255,7 +261,15 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/credit_history", p.withAuth(p.creditHistory))
 	p.mux.HandleFunc("GET /panel/api/credit_log", p.withAuth(p.creditLog))
 	p.mux.HandleFunc("GET /panel/api/models", p.withAuth(p.models))
+	p.mux.HandleFunc("GET /panel/api/device_token", p.withAuth(p.deviceTokenStatus))
+	p.mux.HandleFunc("POST /panel/api/device_token/refresh", p.withAuth(p.deviceTokenRefresh))
+	p.mux.HandleFunc("PUT /panel/api/device_token", p.withAuth(p.deviceTokenPush))
+	p.mux.HandleFunc("DELETE /panel/api/device_token", p.withAuth(p.deviceTokenDelete))
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenStatus))
+	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenPush))
+	p.mux.HandleFunc("DELETE /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenDelete))
 	p.mux.HandleFunc("POST /panel/api/login/start", p.withAuth(p.loginStart))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/relogin", p.withAuth(p.loginStart))
 	p.mux.HandleFunc("GET /panel/api/login/poll", p.withAuth(p.loginPoll))
 	p.mux.HandleFunc("GET /panel/api/login/regions", p.withAuth(p.loginRegions))
 	p.mux.HandleFunc("POST /panel/api/import", p.withAuth(p.importAccounts))
@@ -279,6 +293,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.withAuth(p.accountBalance))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/remove", p.withAuth(p.accountAction("remove")))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/liveness", p.withAuth(p.accountLiveness))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/session_status", p.withAuth(p.accountSessionStatus))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/tasks", p.withAuth(p.accountTasks))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/accept", p.withAuth(p.accountTaskAccept))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/accept_all", p.withAuth(p.taskAcceptAll))
@@ -392,6 +407,11 @@ func (p *Panel) apiKey() string {
 		return p.cfg.Live.Load().APIKey
 	}
 	return p.cfg.APIKey
+}
+
+// checkinOnAdd 返回添加 / 导入账号后是否立即尝试签到（默认 false，交由定时签到错峰）。
+func (p *Panel) checkinOnAdd() bool {
+	return p.cfg.Live != nil && p.cfg.Live.Load().CheckinOnAdd
 }
 
 // expiringSoonWindow 返回调度器当前生效的快过期路由窗口；测试面板无调度器时返回 0。
@@ -897,6 +917,43 @@ func (p *Panel) accountBalance(w http.ResponseWriter, r *http.Request) {
 		ExpiryBuckets:     poolExpiryBuckets(buckets),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "credits": remain, "credits_total": total})
+}
+
+// accountSessionStatus 单号只读探测 GET /v2/plugin/auth/sessions/status，返回服务端会话吊销详情并同步池状态。
+func (p *Panel) accountSessionStatus(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	a := p.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	res, err := p.cfg.Upstream.CheckSessionStatus(r.Context(), a)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "session status: "+err.Error())
+		return
+	}
+	var revoked *pool.SessionRevokedInfo
+	if res.Revoked {
+		info := pool.SessionRevokedInfo{
+			Reason:    res.Reason,
+			Title:     res.Title,
+			Content:   res.Content,
+			RevokedAt: res.RevokedAt,
+			CheckedAt: time.Now().UTC(),
+		}
+		p.cfg.Pool.RecordSessionRevoked(a, info)
+		revoked = &info
+	} else if res.HTTPStatus >= 200 && res.HTTPStatus < 300 {
+		p.cfg.Pool.ClearSessionRevoked(uid)
+	}
+	resp := map[string]any{
+		"ok":     true,
+		"status": res,
+	}
+	if revoked != nil {
+		resp["session_revoked"] = revoked
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ---------------------------------------------------------------------------

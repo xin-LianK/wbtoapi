@@ -452,7 +452,7 @@ func TestSaveConfig(t *testing.T) {
   "features": {"sanitize_blacklist_fingerprints": true},
   "logging": {"request_client_info": true},
   "pool": {"cross_realm": true, "credit_floor": 9, "expiring_soon": "30m"},
-  "panel": {"update_check": true},
+  "panel": {"update_check": true, "announcements": true},
   "upstream": {"timeout_seconds": 45, "model_optimization": true},
   "model_routes": [{"match": " claude-*haiku* ", "target": "cn:glm-5.2 "}],
   "models": {"hidden": ["glm-4.7", "global:gpt-5"]}
@@ -486,7 +486,7 @@ func TestSaveConfig(t *testing.T) {
 
 		snap := live.Load()
 		if snap.APIKey != "new-key" || snap.SoftCooldown != 90*time.Second ||
-			!snap.SanitizeFingerprints || !snap.RecordClientInfo || snap.CrossRealm != livecfg.CrossRealmMerge || !snap.UpdateCheck {
+			!snap.SanitizeFingerprints || !snap.RecordClientInfo || snap.CrossRealm != livecfg.CrossRealmMerge || !snap.UpdateCheck || !snap.Announcements {
 			t.Fatalf("live 快照热生效不对: %+v", snap)
 		}
 		if want := []livecfg.ModelRoute{{Match: "claude-*haiku*", Target: "cn:glm-5.2"}}; !reflect.DeepEqual(snap.ModelRoutes, want) {
@@ -514,6 +514,44 @@ func TestSaveConfig(t *testing.T) {
 		}
 		if want := restartRequiredFields(finalCfg); !reflect.DeepEqual(got, want) {
 			t.Fatalf("返回值应等于 restartRequiredFields: got %v want %v", got, want)
+		}
+	})
+
+	t.Run("panel.announcements 热关闭、不要求重启且局部保存保留磁盘 false", func(t *testing.T) {
+		path, live, p, up, sch := newRig(t, `{"api_key":"k1","panel":{"announcements":true}}`)
+		live.Store(livecfg.Snapshot{APIKey: "k1", Announcements: true})
+
+		restart, err := saveConfig([]byte(`{"panel":{"announcements":false}}`), path, live, p, up, sch, nil, logStores{})
+		if err != nil {
+			t.Fatalf("disable announcements saveConfig: %v", err)
+		}
+		if live.Load().Announcements {
+			t.Fatal("panel.announcements 应热生效为 false")
+		}
+		for _, field := range restart {
+			if field == "panel.announcements" {
+				t.Fatalf("panel.announcements 不应列入 restartRequired: %v", restart)
+			}
+		}
+
+		// 后续提交省略 panel.announcements，磁盘与运行期快照均应保留 false。
+		if _, err := saveConfig([]byte(`{"api_key":"k2"}`), path, live, p, up, sch, nil, logStores{}); err != nil {
+			t.Fatalf("partial saveConfig: %v", err)
+		}
+		if live.Load().Announcements {
+			t.Fatal("省略 panel.announcements 的局部保存不应把它恢复为 true")
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var disk map[string]any
+		if err := json.Unmarshal(raw, &disk); err != nil {
+			t.Fatal(err)
+		}
+		panelObj, _ := disk["panel"].(map[string]any)
+		if v, ok := panelObj["announcements"].(bool); !ok || v {
+			t.Fatalf("磁盘应保留 panel.announcements=false: %s", raw)
 		}
 	})
 }

@@ -67,6 +67,18 @@ describe('配置表单', () => {
     expect(body.pool.cross_realm).toBe('cn_first')
   })
 
+  it('官方公告开关位于服务标签页、热生效、回填并原样提交', () => {
+    expect(tabOfField('announcements')).toBe('service')
+    expect(field('announcements').path).toEqual(['panel', 'announcements'])
+    expect(field('announcements').kind).toBe('switch')
+    expect(field('announcements').restart).toBeFalsy()
+    const form = toForm({ panel: { announcements: true } })
+    expect(form.announcements).toBe(true)
+    const body = fromForm(form) as { panel: Record<string, unknown> }
+    expect(body.panel.announcements).toBe(true)
+    expect((fromForm(toForm({})) as { panel: Record<string, unknown> }).panel.announcements).toBe(false)
+  })
+
   it('时长、时点、数字校验', () => {
     expect(validateField(field('soft_rate'), '1h30m')).toBeNull()
     expect(validateField(field('soft_rate'), '30 分钟')).not.toBeNull()
@@ -144,5 +156,16 @@ describe('配置表单', () => {
 
     expect(validateField(field('urgency_max_boost'), '-1')).toBeTruthy()
     expect(validateField(field('urgency_min_credits'), '-5')).toBeTruthy()
+  })
+
+  it('外部设备令牌路径在上游与高级页：热生效、可清空提交', () => {
+    expect(tabOfField('device_token_file')).toBe('upstream')
+    expect(field('device_token_file').path).toEqual(['upstream', 'device_token_file'])
+    expect(field('device_token_file').restart).toBeFalsy()
+    expect(field('device_token_file').clearable).toBe(true)
+    const filled = fromForm({ ...toForm({}), device_token_file: '/app/device-tokens' }) as { upstream: Record<string, unknown> }
+    expect(filled.upstream.device_token_file).toBe('/app/device-tokens')
+    const cleared = fromForm({ ...toForm({ upstream: { device_token_file: '/app/device-tokens' } }), device_token_file: '' }) as { upstream: Record<string, unknown> }
+    expect(cleared.upstream.device_token_file).toBe('')
   })
 })

@@ -19,6 +19,7 @@ import { useGroups, useOverview } from '../../lib/queries'
 import type { Account, Group, Overview, ProxyAccount } from '../../lib/types'
 import { Empty, Loaded } from '../../components/Feedback'
 import { Panel, Stat } from '../../components/Panel'
+import { AddAccountModal } from '../../components/AddAccountModal'
 import { AccountButtons } from './AccountButtons'
 import { AccountCard } from './AccountCard'
 import { AccountName, CreditsCell, GroupLine, StatusCell, UsageChips } from './AccountCells'
@@ -69,8 +70,9 @@ function Accounts({ data, fetchedAt }: { data: Overview; fetchedAt: number }) {
   const [detail, setDetail] = useState<string | null>(null)
   const [tasksOf, setTasksOf] = useState<string | null>(null)
   const [livenessOf, setLivenessOf] = useState<string | null>(null)
+  const [reloginOf, setReloginOf] = useState<string | null>(null)
   const [bindUids, setBindUids] = useState<string[] | null>(null)
-  const { busy, run, confirmEl } = useAccountActions(setTasksOf, setLivenessOf)
+  const { busy, run, confirmEl } = useAccountActions(setTasksOf, setLivenessOf, setReloginOf)
   // 用了代理池（建过池、导过代理或开着「只许走号的代理」）才给绑定入口和「因代理暂停」一栏
   const px = data.proxies
   const proxiesInUse = !!px && (px.pools > 0 || px.proxies > 0 || px.require_bound)
@@ -105,6 +107,7 @@ function Accounts({ data, fetchedAt }: { data: Overview; fetchedAt: number }) {
   const detailAcct = byUid(detail)
   const tasksAcct = byUid(tasksOf)
   const livenessAcct = byUid(livenessOf)
+  const reloginAcct = byUid(reloginOf)
 
   // 暂停选号单独一栏（上游 issue #125）：它只关选号、照常签到保活，和禁用是两种状态
   const tiles: { id: StatusFilter; label: string; value: number; color?: string }[] = [
@@ -290,6 +293,7 @@ function Accounts({ data, fetchedAt }: { data: Overview; fetchedAt: number }) {
       <TasksModal uid={tasksOf} name={tasksAcct ? accountName(tasksAcct) : tasksOf?.slice(0, 16) || ''} onClose={() => setTasksOf(null)} />
       <LivenessModal account={livenessAcct} onClose={() => setLivenessOf(null)} />
       <BindProxyModal uids={bindUids} onClose={() => setBindUids(null)} />
+      <AddAccountModal open={!!reloginOf} mode="relogin" account={reloginOf ? { uid: reloginOf, nickname: reloginAcct?.nickname, realm: reloginAcct?.realm } : undefined} onClose={() => setReloginOf(null)} />
       {confirmEl}
     </>
   )

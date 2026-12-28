@@ -166,8 +166,12 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				h.cfg.Pool.Release(acct.UID)
 				lastErr = err
 				var ue *upstream.Error
-				if errors.As(err, &ue) {
-					h.applyErrorPolicy(acct.UID, ue.Kind, ue.Msg, "", ue)
+				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
+					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+						h.notifySessionDead(acct)
+					}
+				} else if errors.As(err, &ue) {
+					h.applyErrorPolicyFor(acct, acct.UID, ue.Kind, ue.Msg, "", ue)
 					// refresh 撞封禁：与 chat 同口径直接终止轮转（该号已被硬禁用）。
 					if h.stopRotationOnBan(acct, ue.Kind, ue.Msg) {
 						return nil, h.searchGaveUp(lastErr, &slot)
@@ -187,9 +191,14 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 			}
 		}
 		st.attempts++
-		// 每次选定账号后按账号隔离会话/轮次 ID（同号内 401 刷新重试复用，换号绝不复用上一账号的 ID）。
+		// 每次选定账号后按账号隔离会话/轮次 ID（同号内 401 刷新重试复用，换号绝不复用上一账号的 ID；
+		// 重启后若 sessions.json 记录此前已有别的账号服务过该显式会话，同样不复用原值）。
+		var priorConvUIDs []string
+		if meta.ConversationID != "" && h.cfg.Session != nil {
+			priorConvUIDs = h.cfg.Session.WarmUIDs(meta.ConversationID)
+		}
 		acctMeta := upstream.ChatMeta{
-			ConversationID:        h.explicitIDs.ConversationID(acct.UID, meta.ConversationID, nil),
+			ConversationID:        h.explicitIDs.ConversationID(acct.UID, meta.ConversationID, priorConvUIDs),
 			ConversationRequestID: h.explicitIDs.TurnID(acct.UID, meta.ConversationRequestID),
 		}
 		if acctMeta.ConversationID == "" {
@@ -215,8 +224,10 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 				if errors.As(rerr, &rue) && rue.Kind == upstream.ErrSessionDead {
 					h.cfg.Pool.Release(acct.UID)
 					lastErr = rerr
-					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
-					log.Printf("WARN: [server] search refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
+					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+						log.Printf("WARN: [server] search refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
+						h.notifySessionDead(acct)
+					}
 					if !rotateBackoff(i, ctx) {
 						break
 					}
@@ -233,31 +244,32 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		}
 		lastErr = err
 		if ctx.Err() != nil {
+			st.errMsg = sanitizeLogError(ctx.Err().Error())
 			break // 客户端走了：不换号，也不罚号
 		}
 		var ue *upstream.Error
 		if upstream.IsRouteError(err) {
-			// 号的代理连不上、号被代理池拦着：不罚号，只换号（同对话）。请求记录写上是哪个代理。
-			st.errMsg = err.Error()
+			// 号的代理连不上、号被代理池拦着：不罚号，只换号（同对话）；末端统一记入 st.errMsg。
 			if !rotateBackoff(i, ctx) {
 				break
 			}
 			continue
 		}
-		st.errMsg = ""
 		if !errors.As(err, &ue) {
 			if isUpstreamTimeout(err, false) {
 				// 超时不是号的问题，换号也是同一个慢上游：不罚号、不换号（同对话）。
 				log.Printf("WARN: [server] search timeout acct=%s: %v (rotation stopped, account not penalized)",
 					logfmt.Label(acct.UID, acct.Nickname), err)
-				return nil, h.searchGaveUp(fmt.Errorf("%w: %v", errUpstreamTimeout, err), &slot)
+				timeoutErr := fmt.Errorf("%w: %v", errUpstreamTimeout, err)
+				st.errMsg = terminalLogError(timeoutErr)
+				return nil, h.searchGaveUp(timeoutErr, &slot)
 			}
 			// 连不上上游：只喂连败计数（同对话）。
 			h.cfg.Pool.NoteFailures(acct.UID)
 		} else if f := h.searchStop(ue); f != nil {
 			return nil, f
 		} else if searchPenalized(ue.Kind) {
-			h.applyErrorPolicy(acct.UID, ue.Kind, ue.Msg, "", ue)
+			h.applyErrorPolicyFor(acct, acct.UID, ue.Kind, ue.Msg, "", ue)
 			// 封号保护与对话同口径：命中封禁族立即终止轮转，不把同一份搜索请求
 			// 继续灌给余下健康号（封禁按请求形态连坐）。
 			if h.stopRotationOnBan(acct, ue.Kind, ue.Msg) {
@@ -273,6 +285,9 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 		if !rotateBackoff(i, ctx) {
 			break
 		}
+	}
+	if st.errMsg == "" {
+		st.errMsg = terminalLogError(lastErr)
 	}
 	return nil, h.searchGaveUp(lastErr, &slot)
 }

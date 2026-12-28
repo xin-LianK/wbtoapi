@@ -103,9 +103,10 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		}
 		loginWantHeader(t, h, "X-Channel-Device-Id", devID)
 		loginWantHeader(t, h, "X-Device-Name", "MacBook%20Pro")
+		loginWantHeader(t, h, "X-Client-Platform-Version", "macos/15.6")
 	case loginKindToken:
 		loginWantHeaderAbsent(t, h, "Content-Type", "X-Domain", "Authorization", "X-Custom-Channel-Id", "X-Device-Token",
-			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
+			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name", "X-Client-Platform-Version")
 		loginWantHeader(t, h, "X-No-Authorization", "true")
 		loginWantHeader(t, h, "X-No-User-Id", "true")
 		loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
@@ -118,7 +119,7 @@ func loginAssertHeaders(t *testing.T, h http.Header, kind loginKind, global bool
 		loginWantHeader(t, h, "Authorization", "Bearer "+tok.AccessToken)
 		loginWantHeader(t, h, "X-Domain", d)
 		loginWantHeaderAbsent(t, h, "Content-Type", "X-Custom-Channel-Id", "X-Device-Token", "X-No-Authorization",
-			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name")
+			"X-Device-Id", "X-Channel-Device-Id", "X-Device-Name", "X-Client-Platform-Version")
 		if global {
 			loginWantHeader(t, h, "X-No-User-Id", "true")
 			loginWantHeader(t, h, "X-No-Enterprise-Id", "true")
@@ -347,7 +348,7 @@ func TestLoginTraceHelpers(t *testing.T) {
 	}
 }
 
-// TestLoginDeviceTokenOnlyOnState 设备令牌只出现在发起授权上。
+// TestLoginDeviceTokenOnlyOnState 对齐桌面端登录全链路：发起授权、轮询与取账号都带 X-Device-Token。
 func TestLoginDeviceTokenOnlyOnState(t *testing.T) {
 	f := newUpFake(t)
 	f.on(http.MethodPost, loginTestStatePathCN, 200, loginTestStateBody)
@@ -370,11 +371,11 @@ func TestLoginDeviceTokenOnlyOnState(t *testing.T) {
 	if got := reqs[0].header.Get("X-Device-Token"); got != "dev-123" {
 		t.Errorf("发起授权 X-Device-Token = %q", got)
 	}
-	if got := reqs[1].header.Get("X-Device-Token"); got != "" {
-		t.Errorf("轮询不应带 X-Device-Token: %q", got)
+	if got := reqs[1].header.Get("X-Device-Token"); got != "dev-123" {
+		t.Errorf("轮询 X-Device-Token = %q", got)
 	}
-	if got := reqs[2].header.Get("X-Device-Token"); got != "" {
-		t.Errorf("取账号不应带 X-Device-Token: %q", got)
+	if got := reqs[2].header.Get("X-Device-Token"); got != "dev-123" {
+		t.Errorf("取账号 X-Device-Token = %q", got)
 	}
 }
 

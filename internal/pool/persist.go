@@ -147,6 +147,12 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 		if int64(s.ErrCount) > errTotal {
 			errTotal = int64(s.ErrCount)
 		}
+
+		var sessionRevoked *SessionRevokedInfo
+		if s.SessionRevoked != nil {
+			sr := *s.SessionRevoked
+			sessionRevoked = &sr
+		}
 		e := &entry{
 			a:                        &auth.Auth{UID: uid}, // placeholder，Add 时会换成完整凭证
 			credits:                  s.Credits,
@@ -158,6 +164,9 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			paused:                   s.Paused,
 			note:                     s.Note,
 			liveness:                 s.Liveness,
+			lastSessionReportAt:      s.LastSessionReportAt,
+			lastSessionHeartbeatAt:   s.LastSessionHeartbeatAt,
+			sessionRevoked:           sessionRevoked,
 			blockedModels:            s.BlockedModels,
 			groups:                   s.Groups,
 			priority:                 s.Priority,
@@ -320,6 +329,11 @@ func (p *Pool) stateOverviewLocked() stateFile {
 	now := time.Now()
 	sf := stateFile{Accounts: map[string]stateAccount{}, Scheduling: p.scheduling, Groups: p.groups}
 	for uid, e := range p.byUID {
+		var revokedCopy *SessionRevokedInfo
+		if e.sessionRevoked != nil {
+			sr := *e.sessionRevoked
+			revokedCopy = &sr
+		}
 		s := stateAccount{
 			Credits:                  e.credits,
 			CreditsTotal:             e.creditsTotal,
@@ -327,6 +341,9 @@ func (p *Pool) stateOverviewLocked() stateFile {
 			Paused:                   e.paused,
 			Note:                     e.note,
 			Liveness:                 e.liveness,
+			LastSessionReportAt:      e.lastSessionReportAt,
+			LastSessionHeartbeatAt:   e.lastSessionHeartbeatAt,
+			SessionRevoked:           revokedCopy,
 			BlockedModels:            e.blockedModels,
 			Groups:                   e.groups,
 			Priority:                 e.priority,

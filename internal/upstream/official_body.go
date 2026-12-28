@@ -11,11 +11,17 @@ package upstream
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
+
+// contextWindowStartMs 进程启动毫秒时间戳：用于生成确定性 UUIDv7 形态的 contextWindowId。
+var contextWindowStartMs = time.Now().UnixMilli()
 
 // cache_retention 的两个取值（官方 CLI 的 resolveCacheRetention）。
 const (
@@ -94,6 +100,17 @@ type OfficialBodyOpts struct {
 	// HarnessStep 当前对话轮内的步骤位置（stepIndex 与上一步 X-Conversation-Message-ID）；
 	// nil 时按首步（stepIndex=0，无 previous）处理。见 session.HarnessTracker。
 	HarnessStep *session.HarnessStep
+	// AccountUID 本次出站选定的账号 UID，用于派生按账号隔离的 contextWindowId。
+	AccountUID string
+	// ConversationID 本次出站选定的会话 ID（已按账号隔离），用于稳定派生同会话的 contextWindowId。
+	ConversationID string
+	// ConversationRequestID 本次出站的轮次 ID，ConversationID 为空时作为 contextWindowId 兜底种子。
+	ConversationRequestID string
+	// ContextWindowID 显式指定 extra_vars.harnessMetadata.contextWindowId；空时由上列字段稳定派生 UUIDv7。
+	ContextWindowID string
+	// PromptCacheKey 当客户端原始请求体已携带 prompt_cache_key 且换号需要隔离时，替换为此值；
+	// 客户端原本未携带 prompt_cache_key 时绝不自动新增。
+	PromptCacheKey string
 }
 
 type harnessPrevious struct {
@@ -105,11 +122,12 @@ type harnessAgent struct {
 }
 
 type harnessMetadataPayload struct {
-	SchemaVersion  int              `json:"schemaVersion"`
-	HarnessVersion string           `json:"harnessVersion"`
-	StepIndex      int              `json:"stepIndex"`
-	Previous       *harnessPrevious `json:"previous,omitempty"`
-	Agent          harnessAgent     `json:"agent"`
+	SchemaVersion   int              `json:"schemaVersion"`
+	HarnessVersion  string           `json:"harnessVersion"`
+	StepIndex       int              `json:"stepIndex"`
+	Previous        *harnessPrevious `json:"previous,omitempty"`
+	ContextWindowID string           `json:"contextWindowId"`
+	Agent           harnessAgent     `json:"agent"`
 }
 
 // InjectOfficialBodyFields 补官方 CLI 发请求前会补的字段，客户端自己带了就原样保留：
@@ -151,6 +169,12 @@ func InjectOfficialBodyFieldsWithOpts(body []byte, cr CacheRetentionPolicy, opts
 			changed = true
 		}
 	}
+	if opts.PromptCacheKey != "" {
+		if cur, ok := obj["prompt_cache_key"].(string); ok && cur != "" && cur != opts.PromptCacheKey {
+			obj["prompt_cache_key"] = opts.PromptCacheKey
+			changed = true
+		}
+	}
 	if msgs, ok := obj["messages"].([]any); ok {
 		extra, _ := obj["extra_vars"].(map[string]any)
 		extraChanged := false
@@ -164,11 +188,16 @@ func InjectOfficialBodyFieldsWithOpts(body []byte, cr CacheRetentionPolicy, opts
 			if opts.HarnessStep != nil {
 				step = *opts.HarnessStep
 			}
+			ctxWinID := opts.ContextWindowID
+			if ctxWinID == "" {
+				ctxWinID = contextWindowIDFor(opts.AccountUID, opts.ConversationID, opts.ConversationRequestID)
+			}
 			meta := harnessMetadataPayload{
-				SchemaVersion:  1,
-				HarnessVersion: cliVer,
-				StepIndex:      step.Index,
-				Agent:          harnessAgent{Depth: 0},
+				SchemaVersion:   1,
+				HarnessVersion:  cliVer,
+				StepIndex:       step.Index,
+				ContextWindowID: ctxWinID,
+				Agent:           harnessAgent{Depth: 0},
 			}
 			if step.Index > 0 && step.PreviousMessageID != "" {
 				meta.Previous = &harnessPrevious{ConversationMessageID: step.PreviousMessageID}
@@ -182,11 +211,21 @@ func InjectOfficialBodyFieldsWithOpts(body []byte, cr CacheRetentionPolicy, opts
 			}
 		}
 
-		if (extra == nil || !hasKey(extra, "initiator")) && trailingMessageIsUser(msgs) {
+		if extra == nil || !hasKey(extra, "initiator") {
+			if initVal := trailingMessageInitiator(msgs); initVal != "" {
+				if extra == nil {
+					extra = map[string]any{}
+				}
+				extra["initiator"] = initVal
+				extraChanged = true
+			}
+		}
+
+		if extra == nil || !hasKey(extra, "interactionType") {
 			if extra == nil {
 				extra = map[string]any{}
 			}
-			extra["initiator"] = "user"
+			extra["interactionType"] = "prompt"
 			extraChanged = true
 		}
 
@@ -205,23 +244,56 @@ func InjectOfficialBodyFieldsWithOpts(body []byte, cr CacheRetentionPolicy, opts
 	return out
 }
 
+// contextWindowIDFor 派生上下文窗口 ID（带连字符 UUIDv7，36 字符）。
+// 同账号同一会话多轮请求稳定返回同一值，换号时因 uid 与 convID 均不同而自动隔离；
+// 48 位毫秒时间取进程启动时刻、版本位 7 与 RFC 4122 variant 与官方一致，保证同进程确定性。
+func contextWindowIDFor(uid, convID, convReqID string) string {
+	seed := convID
+	if seed == "" {
+		seed = convReqID
+	}
+	if seed == "" {
+		seed = "\x00no-conversation"
+	}
+	if uid != "" {
+		seed = uid + "\x00" + seed
+	}
+	sum := sha256.Sum256([]byte("wb2a:ctxwin:" + seed))
+	var b [16]byte
+	ms := uint64(contextWindowStartMs)
+	b[0] = byte(ms >> 40)
+	b[1] = byte(ms >> 32)
+	b[2] = byte(ms >> 24)
+	b[3] = byte(ms >> 16)
+	b[4] = byte(ms >> 8)
+	b[5] = byte(ms)
+	copy(b[6:], sum[:10])
+	b[6] = (b[6] & 0x0f) | 0x70 // version 7
+	b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 variant
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
 func hasKey(m map[string]any, k string) bool {
 	_, ok := m[k]
 	return ok
 }
 
-// trailingMessageIsUser 报告 messages 末尾消息是否为普通 user 消息（对应官方
-// MessageInitiatorRequestProcessor 的 resolveTrailingMessageInitiator：末尾为 tool 等非 user 角色时不写 initiator）。
-func trailingMessageIsUser(msgs []any) bool {
+// trailingMessageInitiator 判定 messages 末尾消息的发起方（对齐 5.13.x MessageInitiatorRequestProcessor）：
+// 末尾为 role=="user" 返回 "user"，其余非空消息（tool / assistant / system 等续步）返回 "agent"；
+// messages 为空时返回空串不写。
+func trailingMessageInitiator(msgs []any) string {
 	if len(msgs) == 0 {
-		return false
+		return ""
 	}
 	last, ok := msgs[len(msgs)-1].(map[string]any)
 	if !ok {
-		return false
+		return ""
 	}
 	role, _ := last["role"].(string)
-	return role == "user"
+	if strings.EqualFold(strings.TrimSpace(role), "user") {
+		return "user"
+	}
+	return "agent"
 }
 
 // marshalJSONNoEscape 同 JS JSON.stringify，不把 <、>、& 转义为 \u003c 等形式。
@@ -235,12 +307,24 @@ func marshalJSONNoEscape(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// hasReasoningEffort 报告 body 是否带了思考档位：官方判定是 reasoning_effort 或 reasoning.effort 为字符串。
+// hasReasoningEffort 报告 body 是否带了思考档位（对齐 5.13.x injectReasoningSummaryIfNeeded）：
+// reasoning_effort / reasoningEffort / reasoning.effort 任一为字符串，或 thinking.type="enabled"。
+// thinking.type="disabled" 不触发。
 func hasReasoningEffort(obj map[string]any) bool {
-	if _, ok := obj["reasoning_effort"].(string); ok {
-		return true
+	for _, k := range []string{"reasoning_effort", "reasoningEffort"} {
+		if _, ok := obj[k].(string); ok {
+			return true
+		}
 	}
-	r, _ := obj["reasoning"].(map[string]any)
-	_, ok := r["effort"].(string)
-	return ok
+	if r, ok := obj["reasoning"].(map[string]any); ok {
+		if _, ok := r["effort"].(string); ok {
+			return true
+		}
+	}
+	if th, ok := obj["thinking"].(map[string]any); ok {
+		if typ, _ := th["type"].(string); strings.EqualFold(strings.TrimSpace(typ), "enabled") {
+			return true
+		}
+	}
+	return false
 }

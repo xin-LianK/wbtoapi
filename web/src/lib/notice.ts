@@ -16,7 +16,7 @@ export const LICENSE_URL = PROJECT_URL + '/blob/main/LICENSE'
 export const NOTICE_URL = PROJECT_URL + '/blob/main/NOTICE'
 
 /** 署名对象：AGPL-3.0 附加条款要求写明的出处，只用于声明，不用于功能链接 */
-export const UPSTREAM_URL = 'https://github.com/yreidev/workbuddy2api-panel'
+export const UPSTREAM_URL = 'https://github.com/linguo2625469/workbuddy2api-panel'
 export const UPSTREAMS = [
   { name: 'Sliverkiss/workbuddy2api', url: 'https://github.com/Sliverkiss' },
   { name: 'linguo2625469/workbuddy2api-panel', url: 'https://github.com/linguo2625469/workbuddy2api-panel' },

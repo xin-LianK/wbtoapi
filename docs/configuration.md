@@ -37,6 +37,7 @@
 | `server.read_timeout` | `300s` | 读取一个入站请求（含上传请求体）的总时长上限。大上下文请求经反代转发超时会报 400 `read body: i/o timeout`，可调大；`0` = 不限制 |
 | `panel.package_detail_limit` | `5` | 积分构成页单个账号默认展开的最早到期积分包数，其余折叠 |
 | `panel.update_check` | `true` | 每 6 小时从 GitHub 读取一次更新日志，有新版本时面板提醒，并可[一键更新](panel.md#一键更新)；`false` = 不联网检查，也不出现一键更新按钮。见[更新提醒](panel.md#更新提醒) |
+| `panel.announcements` | `true` | 启动后立即读取并每 15 分钟从 GitHub Raw 拉取官方公告（失败、超时、非 200 HTTP、超过 256 KiB、非法 JSON、`schema_version` 不匹配或无缓存时意外返回 304 时自动回退到 `cdn.jsdelivr.net` 镜像），热生效；`false` = 停止联网拉取、不再弹窗或显示未读角标（公告中心仍可打开查看关闭状态）。见[全局公告](panel.md#全局公告) |
 
 ### 日志留存
 
@@ -91,6 +92,8 @@
 | `schedule.balance_refresh_minutes` | `5` | 余额刷新间隔（分钟） |
 | `schedule.liveness_enabled` | `true` | 定时测活：给整个号在限流冷却、熔断中的号发一条最短的真实对话，测通就提前恢复（见[测活](panel.md#测活)） |
 | `schedule.liveness_minutes` | `30` | 定时测活间隔（分钟） |
+| `schedule.session_heartbeat_enabled` | `true` | 桌面端会话上报与心跳（热生效）：登录或重登后发送一次 `sessions/report`，随后按周期发送 `sessions/heartbeat` 对齐官方 5.13.x 在线会话；不轮换 `refreshToken`，也不能单独替代外部 `X-Device-Token` |
+| `schedule.session_heartbeat_minutes` | `30` | 桌面端会话心跳间隔（分钟，热生效）；上游返回 `next_heartbeat_seconds` 时按服务端建议夹逼在 10 秒–60 分钟内 |
 | `schedule.include_disabled_in_tasks` | `false` | 让签到、活跃上报、保活、余额刷新对**已禁用**账号也执行（禁用账号仍不参与选号） |
 
 注意：`*_hours` 写空数组或 `null` 表示「未配置，用默认值」，**不是关闭**；关闭请用对应的 `*_enabled: false`。关闭时小时配置原样保留，改回 `true` 即恢复。小时必须是 0–23，非法值启动即报错。
@@ -248,6 +251,7 @@
 | `WB2A_CLIENT_VERSION` / `WB2A_CLI_VERSION` | `upstream.client_version` / `upstream.cli_version` |
 | `WB2A_CLIENT_NAME` | `upstream.client_name` |
 | `WB2A_DEVICE_TOKEN` / `WB2A_DEVICE_TOKEN_FILE` | `upstream.device_token` / `upstream.device_token_file` |
+| `CODEBUDDY_LOGIN_DEVICE_TOKEN` / `CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE` | 登录专用环境变量（可选，4096 字节上限）：仅用于覆盖 OAuth 登录全链路（`/v2/plugin/auth/state`、`/v2/plugin/auth/token`、取账号）的 `X-Device-Token` 并随登录凭证写入 `device_token`；未设时自动复用 `upstream.device_token_file` / 面板推送 / `upstream.device_token` |
 | `WB2A_PASSTHROUGH_IP` | `upstream.passthrough_ip`（布尔） |
 | `WB2A_MODEL_OPTIMIZATION` | `upstream.model_optimization`（布尔） |
 | `WB2A_TLS_FINGERPRINT` | `upstream.tls_fingerprint`（布尔） |
@@ -272,7 +276,7 @@
 - 本机地址（`localhost`、`127.0.0.1`、`::1`）总是直连。代理连不上时请求报错，不会退回直连。
 - 照官方，国内版主入口出错、改用 HTTPDNS 地址或备用 IP 重发的那几次请求直连，HTTPDNS 查询本身也直连，这些请求用的是服务器自己的 IP；拉模型目录走代理时不试备用 IP。绑了代理池里代理的号不一样：重发也经号的代理连到那个 IP。依据见[对齐文档](official-client.md#出站代理)。
 - 启动日志会写一行用的是哪个代理；设了但用不了（协议不认、地址写错）时写一行 WARN 并直连。
-- 面板的版本检查和一键更新另走 Go 标准库的代理处理，同样认 `HTTPS_PROXY`、`NO_PROXY`。
+- 面板的版本检查、一键更新和官方公告另走 Go 标准库的代理处理，同样认 `HTTPS_PROXY`、`NO_PROXY`。
 
 ## 热生效与写回规则
 

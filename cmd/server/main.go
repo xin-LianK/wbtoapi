@@ -364,6 +364,12 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	if !cfg.Schedule.LivenessEnabled {
 		log.Printf("定时测活已禁用（schedule.liveness_enabled=false）")
 	}
+	switch {
+	case !cfg.Schedule.SessionHeartbeatEnabled:
+		log.Printf("桌面端会话心跳已禁用（schedule.session_heartbeat_enabled=false）")
+	case cfg.SessionHeartbeatInterval > 0:
+		log.Printf("桌面端会话心跳：每 %s（遵循上游 next_heartbeat_seconds，登录后自动上报）", cfg.SessionHeartbeatInterval)
+	}
 	switch cfg.Pool.CrossRealm {
 	case livecfg.CrossRealmMerge:
 		log.Printf("跨域负载均衡：合池（pool.cross_realm=merge），不带前缀的模型名在国内版 + 国际版合池选号")
@@ -384,6 +390,8 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		RecordClientInfo:     cfg.Logging.RequestClientInfo,
 		CrossRealm:           string(cfg.Pool.CrossRealm),
 		UpdateCheck:          cfg.Panel.UpdateCheck,
+		Announcements:        cfg.Panel.Announcements,
+		CheckinOnAdd:         cfg.Schedule.CheckinOnAdd,
 		ModelRoutes:          cfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
 	})
@@ -567,22 +575,23 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	log.SetOutput(io.MultiWriter(os.Stderr, pn.Logs()))
 
 	h := server.NewHandler(server.Config{
-		Pool:         p,
-		Upstream:     up,
-		APIKey:       cfg.APIKey,
-		Keys:         keys,
-		Session:      sessRouter,
-		StickyCount:  sessCount,
-		ProxyName:    proxyReg.ProxyName,
-		RedisMode:    redisMode,
-		SoftCooldown: cfg.SoftRateDur,
-		Panel:        pn,
-		Live:         live,
-		Usage:        rec,
-		RequestLog:   requestLog,
-		PromptMode:   cfg.Prompt.Mode,
-		PromptText:   cfg.PromptText,
-		Pacer:        pacer,
+		Pool:          p,
+		Upstream:      up,
+		APIKey:        cfg.APIKey,
+		Keys:          keys,
+		Session:       sessRouter,
+		StickyCount:   sessCount,
+		ProxyName:     proxyReg.ProxyName,
+		RedisMode:     redisMode,
+		SoftCooldown:  cfg.SoftRateDur,
+		Panel:         pn,
+		Live:          live,
+		Usage:         rec,
+		RequestLog:    requestLog,
+		PromptMode:    cfg.Prompt.Mode,
+		PromptText:    cfg.PromptText,
+		Pacer:         pacer,
+		OnSessionDead: sch.ProbeSessionStatusAsync,
 		// 来源记录开关经 livecfg 热生效；此处同时填静态字段，供 Live 为 nil 的
 		// 裸用/测试路径拿到同一缺省值。
 		RecordClientInfo: cfg.Logging.RequestClientInfo,
@@ -649,7 +658,9 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
 	sch.StartTaskSweep(ctx, cfg.TaskSweepInterval)
 	sch.StartLiveness(ctx, cfg.LivenessInterval)
+	sch.StartSessionHeartbeat(ctx, cfg.SessionHeartbeatInterval)
 	pn.StartUpdateCheck(ctx)
+	pn.StartAnnouncementCheck(ctx)
 
 	// 两个域的模型目录（含积分倍率表）启动先拉一遍，之后定时补拉、刷新（见 refreshModelCatalogs）。
 	// 异步执行：不阻塞监听启动。
@@ -934,7 +945,7 @@ func writeConfigInPlace(path string, out []byte, tmp string) error {
 // saveConfig 面板保存配置：校验 → 落盘 → 热应用 → 返回需重启的字段列表。
 //
 // 热生效范围（设计取舍）：
-//   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints / pool.cross_realm / panel.update_check / model_routes / models.hidden → livecfg 快照
+//   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints / pool.cross_realm / panel.update_check / panel.announcements / model_routes / models.hidden → livecfg 快照
 //   - features.sanitize_blacklist_fingerprints / upstream.model_optimization → upstream.Client 的 atomic 开关
 //   - pool.* → pool.SetBreaker/SetMaxInFlight/SetMaxRPM/SetMaxTPM/SetSoftRateMax/SetWeights/SetCostExploreInterval/SetPreferExpiring/SetCreditFloor/SetRestrictionWave
 //   - schedule.* → scheduler.Reconfigure/SetBalanceInterval/SetExpiringSoonWindow
@@ -1006,11 +1017,14 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		RecordClientInfo:     newCfg.Logging.RequestClientInfo,
 		CrossRealm:           string(newCfg.Pool.CrossRealm),
 		UpdateCheck:          newCfg.Panel.UpdateCheck,
+		Announcements:        newCfg.Panel.Announcements,
+		CheckinOnAdd:         newCfg.Schedule.CheckinOnAdd,
 		ModelRoutes:          newCfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(newCfg.Models.Hidden),
 	})
 	up.SanitizeFingerprints.Store(newCfg.Features.SanitizeBlacklistFingerprints)
 	up.ModelOptimization.Store(newCfg.Upstream.ModelOptimization)
+	up.SetDeviceTokenFile(newCfg.Upstream.DeviceTokenFile) // 外部设备令牌路径热生效，保存即清缓存重读
 	applyCacheRetention(up, newCfg.Upstream.CacheRetention, newCfg.Upstream.CacheRetentionModels)
 	up.SetEffortOverrides(newCfg.Upstream.EffortOverrides) // 出站强制档位热生效（空表 = 关闭）
 	upstream.SetTLSMimic(newCfg.Upstream.TLSFingerprint)   // TLS 指纹伪装开关（atomic，新建连接起用）
@@ -1052,6 +1066,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	// 自动跑开关立即生效（发现间隔本身要重启，见 scheduler.StartTaskDiscover 注释）。
 	panel.SetTaskDiscoverAutoRun(newCfg.Schedule.TaskDiscoverAutoRun)
 	sch.SetLivenessInterval(newCfg.LivenessInterval)
+	sch.SetSessionHeartbeatInterval(newCfg.SessionHeartbeatInterval)
 	sch.SetIncludeDisabledInTasks(newCfg.Schedule.IncludeDisabledInTasks)
 	logs.apply(newCfg)
 

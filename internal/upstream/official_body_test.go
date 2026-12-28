@@ -6,11 +6,14 @@ package upstream
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 )
+
+var officialUUIDv7Re = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // TestInjectOfficialBodyFields 带了思考档位才补 reasoning_summary="auto"；cache_retention 只在策略开了
 // 且模型放行时补；客户端带了任何值都原样保留；空 body / 坏 body 原样返回。
@@ -32,7 +35,10 @@ func TestInjectOfficialBodyFields(t *testing.T) {
 	}{
 		{"都没带、没有思考档位", `{"model":"m"}`, off, nil, nil},
 		{"reasoning_effort", `{"model":"m","reasoning_effort":"high"}`, off, nil, "auto"},
+		{"reasoningEffort_camel", `{"model":"m","reasoningEffort":"medium"}`, off, nil, "auto"},
 		{"reasoning.effort", `{"model":"m","reasoning":{"effort":"low"}}`, off, nil, "auto"},
+		{"thinking_enabled", `{"model":"m","thinking":{"type":"enabled","budget_tokens":1024}}`, off, nil, "auto"},
+		{"thinking_disabled", `{"model":"m","thinking":{"type":"disabled"}}`, off, nil, nil},
 		{"reasoning 不是对象", `{"model":"m","reasoning":true}`, off, nil, nil},
 		{"客户端都带了", `{"model":"m","reasoning_effort":"high","cache_retention":"short","reasoning_summary":"none"}`, off, "short", "none"},
 		{"策略开了就补", `{"model":"m"}`, long, "long", nil},
@@ -99,8 +105,31 @@ func TestInjectHarnessMetadata(t *testing.T) {
 	if agent, _ := meta["agent"].(map[string]any); agent["depth"] != float64(0) {
 		t.Errorf("agent.depth 应为 0: %v", meta)
 	}
-	if extra(obj)["initiator"] != "user" {
-		t.Errorf("末尾是 user 应补 initiator=user: %v", obj)
+	if cid, _ := meta["contextWindowId"].(string); !officialUUIDv7Re.MatchString(cid) {
+		t.Errorf("contextWindowId 应为带连字符 UUIDv7: %q", cid)
+	}
+	if extra(obj)["initiator"] != "user" || extra(obj)["interactionType"] != "prompt" {
+		t.Errorf("末尾是 user 应补 initiator=user、interactionType=prompt: %v", obj)
+	}
+
+	// 同账号同会话 contextWindowId 稳定，换号不同；prompt_cache_key 仅在客户端原带时替换。
+	withIDs := func(uid string) map[string]any {
+		return decode(InjectOfficialBodyFieldsWithOpts([]byte(`{"model":"m","prompt_cache_key":"ck-1","messages":[{"role":"user","content":"hi"}]}`), CacheRetentionPolicy{}, OfficialBodyOpts{
+			AccountUID: uid, ConversationID: "conv-1", PromptCacheKey: "ck-" + uid,
+		}))
+	}
+	o1, o2 := withIDs("u1"), withIDs("u2")
+	m1 := harness(t, o1)
+	m2 := harness(t, o2)
+	if m1["contextWindowId"] == m2["contextWindowId"] {
+		t.Errorf("不同账号 contextWindowId 应不同: %v", m1["contextWindowId"])
+	}
+	if o1["prompt_cache_key"] != "ck-u1" || o2["prompt_cache_key"] != "ck-u2" {
+		t.Errorf("prompt_cache_key 应按账号替换: %v / %v", o1["prompt_cache_key"], o2["prompt_cache_key"])
+	}
+	noKey := decode(InjectOfficialBodyFieldsWithOpts([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`), CacheRetentionPolicy{}, OfficialBodyOpts{PromptCacheKey: "ck-u1"}))
+	if _, ok := noKey["prompt_cache_key"]; ok {
+		t.Errorf("客户端没带 prompt_cache_key 时绝不自动新增: %v", noKey)
 	}
 
 	// 后续步：stepIndex 与 previous 同源；CLI 版本可指定（国际版）。
@@ -123,11 +152,11 @@ func TestInjectHarnessMetadata(t *testing.T) {
 		t.Errorf("客户端已带的字段应原样保留: %v", obj)
 	}
 
-	// 末尾是 tool（工具回传）：不写 initiator，但仍补 harnessMetadata。
+	// 末尾是 tool（工具回传）：initiator 补 agent，仍补 harnessMetadata 与 interactionType。
 	in = `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"tool","content":"r"}]}`
 	obj = decode(InjectOfficialBodyFieldsWithOpts([]byte(in), CacheRetentionPolicy{}, OfficialBodyOpts{}))
-	if _, ok := extra(obj)["initiator"]; ok {
-		t.Errorf("末尾不是 user 不该写 initiator: %v", obj)
+	if extra(obj)["initiator"] != "agent" || extra(obj)["interactionType"] != "prompt" {
+		t.Errorf("末尾非 user 应补 initiator=agent、interactionType=prompt: %v", obj)
 	}
 	if harness(t, obj) == nil {
 		t.Errorf("仍应补 harnessMetadata: %v", obj)

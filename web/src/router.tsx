@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-router'
 import { RouteError } from './components/RouteError'
 import { Shell } from './components/Shell'
+import { CONFIG_TAB_IDS, type ConfigTabId } from './lib/config'
 import { isLegacyChatLink, isLogChannel, type LogChannel } from './lib/logs'
 import { AccountsPage } from './pages/accounts/AccountsPage'
 import { ConfigPage } from './pages/config/ConfigPage'
@@ -41,7 +42,17 @@ const creditsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/cred
 const taskCenterRoute = createRoute({ getParentRoute: () => rootRoute, path: '/taskscenter', component: TaskCenterPage, staticData: { title: '任务中心' } })
 const modelsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/models', component: ModelsPage, staticData: { title: '模型与档位' } })
 const keysRoute = createRoute({ getParentRoute: () => rootRoute, path: '/keys', component: KeysPage, staticData: { title: '密钥' } })
-const configRoute = createRoute({ getParentRoute: () => rootRoute, path: '/config', component: ConfigPage, staticData: { title: '配置' } })
+const configRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/config',
+  component: ConfigPage,
+  staticData: { title: '配置' },
+  validateSearch: (s: Record<string, unknown>): { tab?: ConfigTabId } => (
+    typeof s.tab === 'string' && (CONFIG_TAB_IDS as readonly string[]).includes(s.tab)
+      ? { tab: s.tab as ConfigTabId }
+      : {}
+  ),
+})
 const logsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/logs',

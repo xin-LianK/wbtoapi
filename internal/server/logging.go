@@ -9,12 +9,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -537,6 +539,51 @@ func (t *requestTrace) event(status int, errBody []byte) reqlog.Event {
 		e.Error = failureReason(t.stat, errBody)
 	}
 	return e
+}
+
+// urlUserinfoPattern 匹配 URL 中的 user:pass@ 凭据段，写进请求记录前统一遮掉。
+var urlUserinfoPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@`)
+
+// sanitizeLogError 遮掉网络错误原文中的 IP 地址与 URL 认证信息，避免写入请求记录后外泄。
+func sanitizeLogError(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = urlUserinfoPattern.ReplaceAllString(s, "${1}<redacted>@")
+	return logfmt.MaskIPs(s)
+}
+
+// terminalLogError 把轮转耗尽后的末端 lastErr 整理成写入请求记录（st.errMsg）的根因文案。
+//
+// 仅在对外 HTTP 响应会回落成泛化 503 文案或超时提示而丢失真实细节时返回非空值，
+// 不向外部 API 客户端泄露内部地址或传输层原文：
+//   - 代理路由错误（*upstream.RouteError）：保留已遮 IP 的代理名与错误原文；
+//   - 上游超时（errUpstreamTimeout）：保留遮 IP 后的底层超时细节；
+//   - 空正文上游 HTTP 错误（*upstream.Error 且 Msg 为空）：写明上游分类与状态码；
+//   - 其余非上游业务错误（传输层 EOF、connection reset、TLS/HTTP2 断流等）：加 upstream transport error 前缀；
+//   - 有正文的上游 *upstream.Error 或 lastErr==nil（真·无可用号）返回空串，沿用响应体里的失败原因。
+func terminalLogError(lastErr error) string {
+	if lastErr == nil {
+		return ""
+	}
+	if upstream.IsRouteError(lastErr) {
+		return sanitizeLogError(lastErr.Error())
+	}
+	if errors.Is(lastErr, errUpstreamTimeout) {
+		return sanitizeLogError(lastErr.Error())
+	}
+	var ue *upstream.Error
+	if errors.As(lastErr, &ue) {
+		if strings.TrimSpace(ue.Msg) != "" {
+			return ""
+		}
+		if ue.Status > 0 {
+			return fmt.Sprintf("upstream %s (http %d, empty body)", ue.Kind, ue.Status)
+		}
+		return fmt.Sprintf("upstream %s (empty body)", ue.Kind)
+	}
+	return "upstream transport error: " + sanitizeLogError(lastErr.Error())
 }
 
 // failureReason 失败原因：流中途出错用 chatStat 记下的原因，其余取回给客户端的错误消息。

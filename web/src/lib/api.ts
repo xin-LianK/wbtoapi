@@ -50,7 +50,7 @@ async function handle<T>(r: Response): Promise<T> {
 
 export async function api<T>(
   path: string,
-  init: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal } = {},
+  init: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
   const headers = authHeaders()
   if (init.body !== undefined) headers['Content-Type'] = 'application/json'
@@ -65,6 +65,7 @@ export async function api<T>(
 }
 
 export const post = <T>(path: string, body?: unknown) => api<T>(path, { method: 'POST', body })
+export const del = <T>(path: string) => api<T>(path, { method: 'DELETE' })
 
 /** 读纯文本接口（导出代理）；出错时同 api 的处理 */
 export async function apiText(path: string): Promise<string> {

@@ -291,8 +291,9 @@ go test ./...                       # 面板相关测试要读 internal/panel/di
 | [配置](docs/configuration.md) | 全部配置项与默认值、上游超时、环境变量、热生效规则 |
 | [网关与选号](docs/gateway.md) | 选号策略、跨域负载均衡、会话粘性、错误处置、提示词与内容审核、工具调用还原 |
 | [按号代理](docs/proxy.md) | 代理池分组、批量导入、分配规则、出口 IP、失效处理 |
+| [外部设备令牌接入](docs/device-token.md) | `X-Device-Token` 的中立外部接入规范：面板鉴权推送 API、按号目录热读、单文件与 Docker 挂载避坑、解析优先级与排查 |
 | [定时任务](docs/tasks.md) | 签到、成长任务、任务中心、连登、旅行、补偿 |
-| [Web 管理面板](docs/panel.md) | 各视图功能、时间范围、更新提醒、面板接口 |
+| [Web 管理面板](docs/panel.md) | 各视图功能、时间范围、更新提醒、面板接口；另见[导出到 Cockpit](docs/cockpit-export.md) |
 | [API 参考](docs/api.md) | 端点、Claude Code 与 Codex 入口、模型路由、客户端密钥 |
 | [官方客户端对照](docs/official-client.md) | 出站请求按官方桌面端对齐的依据与未对齐项 |
 | [安全与合规](docs/security.md) | 凭证保管、网络暴露、日志敏感度、使用边界 |

@@ -143,26 +143,39 @@ func (c *Client) refreshUserAgent(a *auth.Auth) string {
 }
 
 // resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
-// 优先级（动态实时源优先，防止账号 JSON 里落盘的陈旧静态值挡住新鲜 v3: 令牌）：
-//  1. Client.DeviceTokenFile（外部实时单文件或按号目录 <dir>/<uid>.txt，5 秒热读）
-//  2. auth.Auth.DeviceToken（账号级静态覆盖）
-//  3. Client.DeviceToken（config 全局静态兜底）
+// 优先级（实时源优先，避免账号文件里落盘的陈旧静态值挡住新鲜外部令牌）：
+//  1. 按号 HTTP 推送（PUT /panel/api/accounts/{uid}/device_token）
+//  2. Client.DeviceTokenFile（外部实时单文件或按号目录 <dir>/<uid>.txt，5 秒热读；目录模式缺号绝不跨号回退）
+//  3. 全局 HTTP 推送（PUT /panel/api/device_token）
+//  4. auth.Auth.DeviceToken（账号级静态覆盖）
+//  5. Client.DeviceToken（config 全局静态兜底；当已启用按号推送且未设全局推送时不跨号兜底）
 //
-// 全部为空或读失败则返回空串（调用方不注入该头，优雅降级）。
+// 全部为空或未配置时返回空串（调用方不注入该头，绝不伪造）。
 func (c *Client) resolveDeviceToken(a *auth.Auth) string {
-	if c != nil && c.DeviceTokenFile != "" {
-		uid := ""
-		if a != nil {
-			uid = a.UID
-		}
-		if tok, _ := readDeviceTokenSource(c.DeviceTokenFile, uid); tok != "" {
+	uid := ""
+	if a != nil {
+		uid = a.UID
+	}
+	perPush, globalPush, hasPerPush := c.resolvePushedDeviceToken(uid)
+	if perPush != "" {
+		return perPush
+	}
+	if dtFile := c.deviceTokenFileValue(); dtFile != "" {
+		if isDeviceTokenDir(dtFile) {
+			tok, _ := readDeviceTokenSource(dtFile, uid)
 			return tok
 		}
+		if tok, _ := readDeviceTokenSource(dtFile, uid); tok != "" {
+			return tok
+		}
+	}
+	if globalPush != "" {
+		return globalPush
 	}
 	if a != nil && a.DeviceToken != "" {
 		return a.DeviceToken
 	}
-	if c != nil && c.DeviceToken != "" {
+	if c != nil && c.DeviceToken != "" && (!hasPerPush || uid == "") {
 		return c.DeviceToken
 	}
 	return ""
@@ -251,7 +264,9 @@ type ChatMeta struct {
 	ClientSendTime        int64  // baggage 里的 workbuddy.client_send_time（Unix 毫秒）；<=0 时由 ChatHeaders 取当前时刻
 	// HarnessStep 当前对话轮内的步骤位置（extra_vars.harnessMetadata 的 stepIndex 与上一步消息 id）；
 	// nil 按首步（stepIndex=0，无 previous）处理。见 session.HarnessTracker。
-	HarnessStep    *session.HarnessStep
+	HarnessStep *session.HarnessStep
+	// PromptCacheKey 客户端显式携带 prompt_cache_key 时的按账号隔离值；空表示不改写原字段。
+	PromptCacheKey string
 	TraceID        string // X-Trace-ID：入站透传值，空则回落 conversationRequestID
 	ExpertID       string // X-Expert-Id：专家对话的专家 id；空 = 普通对话，不发
 	ExpertTeamTask bool   // X-Expert-Team-Task：专家团（市场 expert_type=team）为 true，只和 ExpertID 一起发

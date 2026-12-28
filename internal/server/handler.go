@@ -93,6 +93,10 @@ type Config struct {
 	// RequestLog 请求指标与脱敏 JSONL 归档（可选；nil = 不记录）。
 	RequestLog *reqlog.Recorder
 
+	// OnSessionDead 账号因刷新被拒或 12153 被禁用时的异步只读回调（如探测 GET /v2/plugin/auth/sessions/status）；
+	// nil 时不触发，绝不阻塞热路径换号。
+	OnSessionDead func(*auth.Auth)
+
 	// RecordClientInfo 是否在请求日志里记录调用来源（客户端 IP / User-Agent）。
 	// 来自 logging.request_client_info（缺省 true）；关闭时 reqlog 事件的来源字段
 	// 保持为空，归档与面板都不出现来源信息。
@@ -1131,9 +1135,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	convID := session.ResolveConversationID(body)
 	inboundTurnID := strings.TrimSpace(r.Header.Get("X-Conversation-Request-ID"))
 	inboundTraceID := strings.TrimSpace(r.Header.Get("X-Trace-ID"))
+	inboundCacheKey := session.ExtractPromptCacheKey(body)
 	var priorConvUIDs []string
 	if convID != "" && h.cfg.Session != nil {
 		priorConvUIDs = h.cfg.Session.WarmUIDs(sessKey)
+	}
+	var priorCacheKeyUIDs []string
+	if inboundCacheKey != "" && h.cfg.Session != nil {
+		priorCacheKeyUIDs = h.cfg.Session.WarmUIDs(sessKey)
 	}
 	type acctMetaState struct {
 		meta         upstream.ChatMeta
@@ -1160,6 +1169,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				MessageID:      session.NewUUIDv7Hex(),
 			},
 			turnScope: turnScope,
+		}
+		if inboundCacheKey != "" {
+			ms.meta.PromptCacheKey = h.explicitIDs.CacheKey(uid, inboundCacheKey, priorCacheKeyUIDs)
 		}
 		switch {
 		case inboundTurnID != "":
@@ -1341,13 +1353,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
-					h.cfg.Notify.Send(notify.LevelError, "账号已禁用",
-						"账号 "+logfmt.Label(acct.UID, acct.Nickname)+" 刷新 token 时 session dead，已移出账号池，需要重新登录")
+					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+						h.cfg.Notify.Send(notify.LevelError, "账号已禁用",
+							"账号 "+logfmt.Label(acct.UID, acct.Nickname)+" 刷新 token 时 session dead，已移出账号池，需要重新登录")
+						h.notifySessionDead(acct)
+					}
 				} else if errors.As(err, &ue) && banKind(ue.Kind, ue.Msg) {
 					// refresh 也被上游判为封禁（disabled/banned 字段 / 11140）：与 chat
 					// 同族处置——硬禁用该号，随后由 stopRotationOnBan 决定终止轮转。
-					h.applyErrorPolicy(acct.UID, ue.Kind, ue.Msg, bareModel, ue)
+					h.applyErrorPolicyFor(acct, acct.UID, ue.Kind, ue.Msg, bareModel, ue)
 				} else if !upstream.IsRouteError(err) {
 					h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号（同下方传输层分支）
 				}
@@ -1428,8 +1442,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attempt.started, 0)
 					st.status = rue.Status
 					lastErr = rerr
-					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
-					log.Printf("WARN: [server] chat refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
+					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+						log.Printf("WARN: [server] chat refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
+						h.notifySessionDead(acct)
+					}
 					fail(acct.UID)
 					if !rotateBackoff(i, r.Context()) {
 						break
@@ -1476,7 +1492,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				releaseHeld()
 				st.status = http.StatusServiceUnavailable
 				lastErr = terr
-				st.errMsg = terr.Error()
+				st.errMsg = sanitizeLogError(terr.Error())
 				break
 			}
 			// 号的线路出了问题（号的代理连不上，或号此刻被代理池拦着，见 upstream/route.go）：不是这个号的
@@ -1557,7 +1573,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 审核，轮转纯属浪费时间。不罚账号（ErrContentBlocked 分支无冷却/熔断/NoteError）。
 				// error-passthrough：message 装上游 body 原文（code/msg/requestId 原样），
 				// 不再改写成网关固定文案——客户端必须看到真实错误才能排查。
-				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 				fail(acct.UID)
 				msg := string(respBody)
 				if strings.TrimSpace(msg) == "" {
@@ -1577,7 +1593,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// message 装上游 body 原文（含真实 token 数与上限值——上游原文是最有价值
 			// 的错误信息，客户端必须看到，禁止固定词覆盖）。
 			if kind == upstream.ErrPromptTooLong {
-				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 				fail(acct.UID)
 				writeOpenAIErrorHint(w, http.StatusBadRequest, "prompt_too_long", promptTooLongMessage(string(respBody)),
 					h.hintOf(upstream.ErrPromptTooLong, string(respBody), bareModel, reqHasImage, uerr))
@@ -1588,7 +1604,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 图片格式/数据无效：立即透传上游原文回客户端，不罚号不轮转。
 			// 同一 body 换账号仍是同样的解析结果，轮转只会放大无效请求。
 			if kind == upstream.ErrImageInvalid {
-				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 				fail(acct.UID)
 				msg := string(respBody)
 				if strings.TrimSpace(msg) == "" {
@@ -1606,7 +1622,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 「其余保持 503」，把确定失败的请求伪装成"账号不可用、稍后再试"，
 			// 客户端于是对必然失败的请求无限重试。立即透传上游原文回 400。
 			if kind == upstream.ErrBadParams {
-				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 				fail(acct.UID)
 				msg := string(respBody)
 				if strings.TrimSpace(msg) == "" {
@@ -1624,7 +1640,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 换号还把无效请求放大 MaxRotate 倍。官方遇到 6021 也只提示、不自动重发；
 			// 客户端按 SDK 退避重试即可。
 			if kind == upstream.ErrUpstreamBusy {
-				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 				fail(acct.UID)
 				msg := string(respBody)
 				if strings.TrimSpace(msg) == "" {
@@ -1639,7 +1655,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 6020 排队没等到号（等满上限、上游说过期，或客户端断开）：同 6021，不罚号不换号，回 503 带上游原文。
 			// 换号也是排进同一条队列，从头再排。
 			if kind == upstream.ErrQueueWaiting {
-				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 				fail(acct.UID)
 				// 6020 是从这份回应体里认出来的，原文不会是空的。
 				writeOpenAIErrorHint(w, http.StatusServiceUnavailable, "upstream_busy", string(respBody),
@@ -1654,7 +1670,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// lastErr 携带完整 body（uerr.Msg 在 upstream 侧截断 200 字符，透传语义
 			// 要求原文全量）+ Kind/RetryAfter（末端映射与冷却时长共用）。
 			lastErr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody), RetryAfter: uerr.RetryAfter}
-			h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+			h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 			fail(acct.UID)
 			// 封号 fail-fast（优先于一切换号/退避）：账号被上游禁用/封禁时立即终止
 			// 轮转——同一份请求换号重试只会把余下健康号逐个触发同一套风控判定
@@ -1734,7 +1750,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 在流开始前就做了，于是一个正在限流的号被当成健康号，粘性还会把
 				// 整个会话钉在它身上，后续每轮都失败。
 				kind := upstream.FrameKind(errFrame)
-				h.applyErrorPolicy(acct.UID, kind, errFrame, bareModel, nil)
+				h.applyErrorPolicyFor(acct, acct.UID, kind, errFrame, bareModel, nil)
 				st.status = http.StatusServiceUnavailable
 				st.outcome = reqlog.OutcomeStreamError
 				st.errMsg = errFrame
@@ -1924,11 +1940,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		code = "upstream_timeout"
 		msg = "upstream timed out: rotation stopped (another account would hit the same slow upstream), please retry later"
 	}
-	// 最后一个号的代理连不上（或号被代理池拦着）：客户端只知道是代理的问题，请求记录（含测活结果）写上
-	// 是哪个代理、为什么。
+	// 最后一个号的代理连不上（或号被代理池拦着）：客户端只知道是代理的问题；请求记录（含测活结果）
+	// 统一由下方 terminalLogError 写入脱敏后的代理名/传输层错误/空正文状态码。
 	if upstream.IsRouteError(lastErr) {
 		msg = "all accounts are temporarily unavailable: the proxy of the account could not be reached, please retry later"
-		st.errMsg = lastErr.Error()
 	}
 	// gateway_hint（末端透传）：上游错误按 Kind + 原文 + 请求形态判定；本地调度类
 	// 错误（无上游原文）固定 no_healthy_account hint。
@@ -2068,6 +2083,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 			status = http.StatusBadRequest
 		}
+	}
+	if !modelBlock.Blocked && st.errMsg == "" && code != "waf_ip_blocked" {
+		st.errMsg = terminalLogError(lastErr)
 	}
 	writeOpenAIErrorHint(w, status, code, msg, hint)
 	st.status = status
@@ -2321,6 +2339,10 @@ func isUpstreamTimeout(err error, clientGone bool) bool {
 // 携带的模型名。uerr 是 ChatStreamContext 返回的分类信封（可携带 RetryAfter）；
 // 零值/防御路径下为 nil，冷却时长回落既有计算。
 func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, model string, uerr *upstream.Error) {
+	h.applyErrorPolicyFor(nil, uid, kind, body, model, uerr)
+}
+
+func (h *Handler) applyErrorPolicyFor(acct *auth.Auth, uid string, kind upstream.ErrKind, body, model string, uerr *upstream.Error) {
 	switch kind {
 	case upstream.ErrHardCredit:
 		// 402 + 余额关键词即积分耗尽：同步冷却到次日 04:00（签到任务 09/21 点恢复），
@@ -2402,7 +2424,13 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		}
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
-		h.cfg.Pool.Disable(uid, "12153 session dead")
+		if acct != nil {
+			if h.cfg.Pool.DisableAuth(acct, "12153 session dead") {
+				h.notifySessionDead(acct)
+			}
+		} else {
+			h.cfg.Pool.Disable(uid, "12153 session dead")
+		}
 	case upstream.ErrNotFound:
 		// 404 短冷却（软冷却），防雪崩。固定 notFoundCooldown，不随 soft_rate 退避：
 		// 偶发路径缺失不是限流信号，不该按限流惩罚升级。
@@ -2499,6 +2527,14 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 
 // gateway401Window 同一账号短窗口内并发 401 合并计数时长。
 const gateway401Window = 5 * time.Second
+
+// notifySessionDead 在账号因 12153 / 刷新失效被禁用后触发只读会话状态探测回调（异步、不阻塞换号）。
+func (h *Handler) notifySessionDead(a *auth.Auth) {
+	if h == nil || a == nil || h.cfg.OnSessionDead == nil {
+		return
+	}
+	h.cfg.OnSessionDead(a)
+}
 
 // claimGateway401Strike 报告 uid 在当前合并窗口内是否应当记入一次网关 401 连败。
 // 同一账号在窗口内并发返回多条 401 只放行首条，后续同窗 401 仍会换号但不重复累加连败计数。

@@ -9,7 +9,8 @@
   },
   "panel": {
     "package_detail_limit": 5,
-    "update_check": true
+    "update_check": true,
+    "announcements": true
   },
   "logging": {
     "request_archive_enabled": true,
@@ -40,6 +41,7 @@
     "blackcat_hours": [23],
     "report_hours": [8],
     "checkin_enabled": true,
+    "checkin_on_add": false,
     "growth_enabled": true,
     "travel_enabled": true,
     "activity_enabled": true,
@@ -48,6 +50,8 @@
     "report_enabled": true,
     "balance_refresh_enabled": true,
     "balance_refresh_minutes": 5,
+    "session_heartbeat_enabled": true,
+    "session_heartbeat_minutes": 30,
     "include_disabled_in_tasks": false
   },
   "global": {

@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, filterAccounts, groupLine, isFrozen,
+  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, filterAccounts, groupLine, isFrozen, isSessionExpired,
   livenessModels, livenessSummary, namesOf, NO_GROUP, notesOf, parseCardSort, poolCredits, PRODUCT_HINTS, PRODUCT_LABELS, productLabel, productOf, rateLimitInfo,
   relabel, sortAccounts,
 } from './accounts'
@@ -281,5 +281,16 @@ describe('batchSummary', () => {
       title: '移除：1 个成功，1 个失败',
       lines: ['gone：account not found', '一号 已移除，但凭证文件没删掉：permission denied'],
     })
+  })
+})
+
+describe('isSessionExpired', () => {
+  it('仅会话彻底失效导致的禁用判定为需重新登录', () => {
+    expect(isSessionExpired({ disabled: true, disabled_reason: '12153 session dead' })).toBe(true)
+    expect(isSessionExpired({ disabled: true, disabled_reason: 'refresh session dead' })).toBe(true)
+    expect(isSessionExpired({ disabled: true, disabled_reason: 'manual disable (panel)' })).toBe(false)
+    expect(isSessionExpired({ disabled: true, disabled_reason: 'other', session_revoked: { reason: 'session_revoked' } })).toBe(true)
+    expect(isSessionExpired({ disabled: false, disabled_reason: 'other', session_revoked: { reason: 'session_revoked' } })).toBe(false)
+    expect(isSessionExpired({ disabled: false, disabled_reason: '12153 session dead' })).toBe(false)
   })
 })

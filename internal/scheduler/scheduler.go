@@ -115,6 +115,15 @@ type Scheduler struct {
 
 	// notifier 告警出口（nil = 未配置）。异步投递，绝不阻塞排程主链路。
 	notifier *notify.Notifier
+	// 会话上报与心跳（session_heartbeat.go）：登录后发 sessions/report + 首次 heartbeat，
+	// 之后按周期发 sessions/heartbeat（尊重服务端 next_heartbeat_seconds）；刷新被拒后只读探测 sessions/status。
+	sessionHeartbeatInterval atomic.Int64
+	rearmSessionHeartbeat    chan struct{}
+	sessionLoginCh           chan *auth.Auth
+	sessionCtxMu             sync.Mutex
+	sessionCtx               context.Context
+	statusProbeMu            sync.Mutex
+	statusProbeAt            map[string]time.Time
 
 	// 测活（liveness.go）：livenessFn 由 main 在 server 建好后接上；livenessInterval 定时测活间隔
 	// （纳秒，0=暂停），rearmLiveness 是它的重算通知；livenessRunning 保证全部测活和定时测活同时只跑一批。
@@ -148,12 +157,14 @@ func New(cfg Config) *Scheduler {
 		cfg.BlackcatHours = []int{23}
 	}
 	return &Scheduler{
-		cfg:           cfg,
-		adoptTried:    make(map[string]string),
-		rearmSchedule: make(chan struct{}, 1),
-		rearmBalance:  make(chan struct{}, 1),
-		rearmSweep:    make(chan struct{}, 1),
-		rearmLiveness: make(chan struct{}, 1),
+		cfg:                   cfg,
+		adoptTried:            make(map[string]string),
+		rearmSchedule:         make(chan struct{}, 1),
+		rearmBalance:          make(chan struct{}, 1),
+		rearmSweep:            make(chan struct{}, 1),
+		rearmLiveness:         make(chan struct{}, 1),
+		rearmSessionHeartbeat: make(chan struct{}, 1),
+		sessionLoginCh:        make(chan *auth.Auth, 64),
 	}
 }
 
@@ -204,6 +215,16 @@ func (s *Scheduler) SetIncludeDisabledInTasks(v bool) {
 	s.schedMu.Lock()
 	s.cfg.IncludeDisabledInTasks = v
 	s.schedMu.Unlock()
+}
+
+// sleepAccountGap 在批量任务的账号间等待；本地未实现可配置节流，直接按 fallback。
+func (s *Scheduler) sleepAccountGap(ctx context.Context, fallback time.Duration) bool {
+	return sleepCtx(ctx, fallback)
+}
+
+// periodicWait 周期任务的本轮等待时长；本地未实现随机抖动，直接返回间隔。
+func (s *Scheduler) periodicWait(interval time.Duration) time.Duration {
+	return interval
 }
 
 func (s *Scheduler) Reconfigure(checkinHours, travelHours, activityHours, keepaliveHours, blackcatHours, growthHours []int,
@@ -826,13 +847,14 @@ func (s *Scheduler) RunKeepaliveNow() {
 			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 			var ue *upstream.Error
 			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !st.Disabled {
-				if s.cfg.Pool.NoteSessionDead(st.UID) {
+				if s.cfg.Pool.NoteSessionDeadAuth(a) {
 					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(st.UID, st.Nickname), pool.SessionDeadThreshold())
 					// 账号被终态禁用是不可逆的人工介入点：只有重新扫码能救回来。
 					// 这条必须推——不推的话它会静默地从池子里消失，直到某天发现
 					// 可用账号少了一个。
 					s.notifier.Send(notify.LevelError, "账号已禁用",
-						st.Nickname+" 连续 "+itoa(pool.SessionDeadThreshold())+" 次 session dead（12153），已移出账号池，需要重新扫码登录")
+						st.Nickname+" 连续 "+itoa(pool.SessionDeadThreshold())+" 次 session dead（12153），已移出账号池，需要重新登录")
+					s.probeSessionStatus(context.Background(), a, false)
 				}
 			}
 			continue
@@ -914,8 +936,9 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 				// 走到这里仍是 session dead 说明 RT 链真的废了。
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !disabled {
-					if s.cfg.Pool.NoteSessionDead(uid) {
+					if s.cfg.Pool.NoteSessionDeadAuth(a) {
 						log.Printf("balance %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(uid, a.Nickname), pool.SessionDeadThreshold())
+						s.probeSessionStatus(context.Background(), a, false)
 					}
 				}
 				return

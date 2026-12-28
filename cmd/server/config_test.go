@@ -74,6 +74,24 @@ func TestPanelUpdateCheck(t *testing.T) {
 	}
 }
 
+func TestPanelAnnouncements(t *testing.T) {
+	// 官方公告缺省开启：键缺席时保持 true，只有显式 false 才关闭。
+	c, err := ParseConfig([]byte(`{"panel":{"package_detail_limit":5}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Panel.Announcements {
+		t.Fatal("announcements should default to true")
+	}
+	off, err := ParseConfig([]byte(`{"panel":{"announcements":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.Panel.Announcements {
+		t.Fatal("explicit announcements=false should disable it")
+	}
+}
+
 func TestLoggingDefaults(t *testing.T) {
 	c := Default()
 	if err := c.normalize(); err != nil {
@@ -769,6 +787,36 @@ func TestLivenessDefaults(t *testing.T) {
 		}
 		if c.LivenessInterval != want {
 			t.Errorf("%s: interval=%v want %v", body, c.LivenessInterval, want)
+		}
+	}
+}
+
+// TestSessionHeartbeatDefaults 桌面端会话心跳：缺省开、每 30 分钟；可改分钟数；关掉时间隔为 0；开着但分钟数 <=0 回落 30。
+func TestSessionHeartbeatDefaults(t *testing.T) {
+	c := Default()
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Schedule.SessionHeartbeatEnabled || c.SessionHeartbeatInterval != 30*time.Minute {
+		t.Errorf("缺省: enabled=%v interval=%v", c.Schedule.SessionHeartbeatEnabled, c.SessionHeartbeatInterval)
+	}
+	fp := filepath.Join(t.TempDir(), "c.json")
+	for body, want := range map[string]time.Duration{
+		`{"schedule":{"session_heartbeat_minutes":15}}`:    15 * time.Minute,
+		`{"schedule":{"session_heartbeat_enabled":false}}`: 0,
+		`{"schedule":{"session_heartbeat_minutes":-1}}`:    30 * time.Minute,
+		`{"schedule":{"session_heartbeat_minutes":0}}`:     30 * time.Minute,
+		`{"schedule":{"balance_refresh_minutes":1}}`:       30 * time.Minute,
+	} {
+		if err := os.WriteFile(fp, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.SessionHeartbeatInterval != want {
+			t.Errorf("%s: interval=%v want %v", body, c.SessionHeartbeatInterval, want)
 		}
 	}
 }

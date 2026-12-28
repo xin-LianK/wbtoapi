@@ -15,8 +15,12 @@ import { post } from '../lib/api'
 import { uptime } from '../lib/format'
 import { isExternalHref } from '../lib/links'
 import { toastError } from '../lib/hooks'
+import type { PanelRouteTarget } from '../lib/announcements'
+import { isLogChannel } from '../lib/logs'
 import { qk, useOverview } from '../lib/queries'
+import type { VersionResp } from '../lib/types'
 import { AddAccountModal } from './AddAccountModal'
+import { AnnouncementBadge, AnnouncementNotice } from './AnnouncementNotice'
 import { BusyButton } from './Feedback'
 import { KeyGate } from './KeyGate'
 import { UpdateBadge, UpdateNotice, type ManualPanel } from './UpdateNotice'
@@ -39,12 +43,28 @@ const NAV: { to: string; label: string; icon: Icon }[] = [
 
 export function Shell() {
   const router = useRouter()
+  const qc = useQueryClient()
   const isDesktop = useMediaQuery('(min-width: 1024px)')
   const [adding, setAdding] = useState(false)
   const [manualPanel, setManualPanel] = useState<ManualPanel>(null)
+  const [announcementsOpen, setAnnouncementsOpen] = useState(false)
+  const [autoAnnouncementOpen, setAutoAnnouncementOpen] = useState(false)
+  const [updateProgressOpen, setUpdateProgressOpen] = useState(false)
   const overview = useOverview()
   const matches = useMatches()
   const title = matches.map((m) => m.staticData.title).filter(Boolean).pop() ?? ''
+
+  const handleAnnouncementNavigate = (target: PanelRouteTarget) => {
+    setAnnouncementsOpen(false)
+    if (target.to === '/config') {
+      void router.navigate({ to: '/config', search: target.search ?? {} })
+    } else if (target.to === '/logs') {
+      const ch = target.search?.ch
+      void router.navigate({ to: '/logs', search: isLogChannel(ch) ? { ch } : {} })
+    } else {
+      void router.navigate({ to: target.to })
+    }
+  }
 
   useEffect(() => {
     document.title = (title ? title + ' · ' : '') + 'WorkBuddy2API'
@@ -64,6 +84,7 @@ export function Shell() {
           <UpdateBadge onPress={() => setManualPanel('update')} />
           {overview.data && <span className="hidden truncate text-xs text-muted tabular-nums md:inline">{uptime(overview.data.uptime_sec)}</span>}
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
+            <AnnouncementBadge onPress={() => setAnnouncementsOpen(true)} />
             <ThemeSwitch />
             <RefreshBalance compact={!isDesktop} />
             <Button variant="primary" isIconOnly={!isDesktop} aria-label="添加账号" onPress={() => setAdding(true)}>
@@ -78,8 +99,25 @@ export function Shell() {
         <Dock />
       </div>
       <AddAccountModal open={adding} onClose={() => setAdding(false)} />
+      {/* 公告放在 KeyGate 与 UpdateNotice 之前，退出动画短暂重叠时让鉴权门与更新弹窗留在最上层 */}
+      <AnnouncementNotice
+        openCenter={announcementsOpen}
+        onOpenCenterChange={setAnnouncementsOpen}
+        suppressAuto={updateProgressOpen || manualPanel !== null || adding}
+        onAutoOpenChange={setAutoAnnouncementOpen}
+        onOpenUpdate={() => {
+          setAnnouncementsOpen(false)
+          setManualPanel(qc.getQueryData<VersionResp>(qk.version)?.update_available ? 'update' : 'about')
+        }}
+        onNavigate={handleAnnouncementNavigate}
+      />
       <KeyGate />
-      <UpdateNotice manual={manualPanel} onManualChange={setManualPanel} />
+      <UpdateNotice
+        manual={manualPanel}
+        onManualChange={setManualPanel}
+        suppressAuto={autoAnnouncementOpen || announcementsOpen}
+        onProgressOpenChange={setUpdateProgressOpen}
+      />
       {/* Toast 放顶部：底部位置会被 Dock 压住 */}
       <Toast.Provider placement="top end" />
     </RouterProvider>

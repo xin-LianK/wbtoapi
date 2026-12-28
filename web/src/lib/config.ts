@@ -36,8 +36,11 @@ export interface Section {
   store?: StoreKind
 }
 
+export const CONFIG_TAB_IDS = ['service', 'schedule', 'pool', 'upstream', 'logs'] as const
+export type ConfigTabId = (typeof CONFIG_TAB_IDS)[number]
+
 export interface ConfigTab {
-  id: string
+  id: ConfigTabId
   label: string
   sections: Section[]
 }
@@ -67,6 +70,7 @@ export const CONFIG_TABS: ConfigTab[] = [
         { name: 'api_key', path: ['api_key'], label: 'API 密钥', kind: 'password', placeholder: '留空 = 不鉴权', hint: '立即生效（含面板自身）' },
         num('package_detail_limit', ['panel', 'package_detail_limit'], '单账号明细默认展示条数', '5', { min: 1, hint: '积分构成页按最早到期展示，其余未用完包聚合' }),
         toggle('update_check', ['panel', 'update_check'], '检查更新', '每 6 小时从 GitHub 读取一次更新日志，有新版本时在面板提醒；关闭后不再联网检查'),
+        toggle('announcements', ['panel', 'announcements'], '接收官方公告', '每 15 分钟从 GitHub 官方仓库读取一次公告（失败时自动回退 jsDelivr 镜像），用于及时通知重要变更或故障提醒；关闭后不再联网拉取'),
       ],
     }],
   },
@@ -74,8 +78,17 @@ export const CONFIG_TABS: ConfigTab[] = [
     id: 'schedule',
     label: '定时任务',
     sections: [
-      { title: '自动签到', fields: [toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到'), hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21')] },
+      { title: '自动签到', fields: [toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到'), toggle('checkin_on_add', ['schedule', 'checkin_on_add'], '添加 / 导入账号后立即签到', '默认关闭：新号入池后不立即紧接着发签到请求，交由定时签到错峰执行；手动单号签到不受影响'), hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21')] },
       { title: 'Token 保活', fields: [toggle('keepalive_enabled', ['schedule', 'keepalive_enabled'], 'Token 保活'), hours('keepalive_hours', 'keepalive_hours', '保活时点', '22')] },
+      {
+        title: '桌面端会话心跳',
+        fields: [
+          toggle('session_heartbeat_enabled', ['schedule', 'session_heartbeat_enabled'], '会话上报与心跳',
+            '登录或重登后发一次 sessions/report，并周期发送 sessions/heartbeat 对齐官方 5.13.x 在线会话；不轮换 refreshToken，也不能替代外部 X-Device-Token'),
+          num('session_heartbeat_minutes', ['schedule', 'session_heartbeat_minutes'], '心跳间隔（分钟）', '30',
+            { min: 1, hint: '默认 30 分钟；若上游返回 next_heartbeat_seconds 则按服务端建议夹逼在 10 秒–60 分钟内' }),
+        ],
+      },
       { title: '猫猫旅行', fields: [toggle('travel_enabled', ['schedule', 'travel_enabled'], '猫猫旅行'), hours('travel_hours', 'travel_hours', '旅行时点', '9, 21', '一趟派出 + 一趟领奖闭环')] },
       { title: '活跃上报', fields: [toggle('activity_enabled', ['schedule', 'activity_enabled'], '活跃上报'), hours('activity_hours', 'activity_hours', '上报时点', '10', '点亮连登 + 解锁领养前置')] },
       {
@@ -220,6 +233,15 @@ export const CONFIG_TABS: ConfigTab[] = [
             ],
           },
           { name: 'prompt_file', path: ['prompt', 'file'], label: '提示词文件路径', kind: 'text', placeholder: '留空 = 内置默认提示词', restart: true, clearable: true },
+          {
+            name: 'device_token_file',
+            path: ['upstream', 'device_token_file'],
+            label: '外部设备令牌路径',
+            kind: 'text',
+            placeholder: '留空 = 不读外部文件（填文件为单文件模式，填目录为按号 <uid>.txt 模式）',
+            hint: '每 5 秒热读（单文件上限 4096 字节），保存即生效；Docker 请只读挂载父目录。也可用面板推送 API 免改文件接入',
+            clearable: true,
+          },
           toggle('sanitize_blacklist_fingerprints', ['features', 'sanitize_blacklist_fingerprints'], '出站请求指纹脱敏'),
           toggle('model_optimization', ['upstream', 'model_optimization'], '允许上游用对话做模型优化',
             '关闭时每条对话都声明不允许（X-Private-Data: true），和官方桌面端默认一样；打开等于在桌面端打开「模型优化」：个人号允许，企业号仍不允许'),
