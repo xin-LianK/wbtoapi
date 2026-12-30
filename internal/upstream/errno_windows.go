@@ -30,3 +30,8 @@ func platformInfraErrnos() []error {
 		wsaETIMEDOUT,
 	}
 }
+
+// platformResetErrnos Windows 上对端重置/中止连接的套接字错误码（大包边缘重置判定用）。
+func platformResetErrnos() []error {
+	return []error{syscall.WSAECONNRESET, wsaECONNABORTED}
+}

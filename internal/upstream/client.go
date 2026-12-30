@@ -2273,12 +2273,17 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 
 	// 选入口：前门熔断器关着发 chatBase，打开时可能直接发备用入口（见 failover.go）。
 	plan := c.chatFailoverPlan(a, base)
-	if !plan.active {
-		first := c.chatStreamOnce(ctx, a, plan.firstBase, header, prepared, nil)
-		return first.rc, first.status, first.body, first.err
+	probed := false
+	sendOnce := func(hdr http.Header, payload []byte) (io.ReadCloser, int, []byte, error) {
+		pm := chatPayloadMeta{rawBytes: len(prepared), gzipped: false, probed: &probed}
+		if !plan.active {
+			first := c.chatStreamOnce(ctx, a, plan.firstBase, hdr, payload, nil, pm)
+			return first.rc, first.status, first.body, first.err
+		}
+		// 国内版可信前门：在入口与地址之间按官方规则切换（见 failover.go）。
+		return c.chatStreamWithFailover(ctx, a, plan, hdr, payload, pm)
 	}
-	// 国内版可信前门：在入口与地址之间按官方规则切换（见 failover.go）。
-	return c.chatStreamWithFailover(ctx, a, plan, header, prepared)
+	return sendOnce(header, prepared)
 }
 
 // chatOnceResult 一次对话请求的结果（chatStreamOnce 的返回值）。cancel 供外层
@@ -2295,7 +2300,7 @@ type chatOnceResult struct {
 // 逻辑原样抽出，供入口切换与地址层复用。header 由外层 ChatHeaders 只生成一次后传入，
 // 保证切入口时请求头原样复用、请求体每次重新造 bytes.NewReader，只换 scheme+host。
 // rt 非 nil 时用地址层的「钉 IP」Transport 发这次请求（URL、Host、SNI 都不变）。
-func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string, header http.Header, prepared []byte, rt http.RoundTripper) chatOnceResult {
+func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string, header http.Header, prepared []byte, rt http.RoundTripper, pm chatPayloadMeta) chatOnceResult {
 	hc := c.chatHTTP()
 	if rt != nil {
 		// 钉 IP 的 Transport 独立（连接池里的连接连的是别的 IP）：复制 client 只换
@@ -2349,6 +2354,48 @@ func (c *Client) chatStreamOnce(ctx context.Context, a *auth.Auth, origin string
 				log.Printf("WARN: [upstream] chat_stream acct=%s: reused idle conn failed (%s), retrying once on fresh connection",
 					logfmt.Label(a.UID, a.Nickname), logfmt.MaskIPs(err.Error()))
 				continue
+			}
+			// 线上传输体 > 2 MiB 且首字节前被对端重置：APISIX / OpenResty 拒收失效 token 时常直接 TCP RST
+			// 而非返回 401；执行至多一次只读余额探针复核，确认 401 即直接升级为标准 401 错误闭环处理。
+			if isLargeBodyEdgeResetErr(err, len(prepared), gotFirstByte.Load()) {
+				rawBytes := pm.rawBytes
+				if rawBytes <= 0 {
+					rawBytes = len(prepared)
+				}
+				didProbe := false
+				if pm.probed == nil || !*pm.probed {
+					if pm.probed != nil {
+						*pm.probed = true
+					}
+					didProbe = true
+					if probeBody, probeHdr, confirmed := c.probeEdgeAuthRefusal(ctx, a, origin); confirmed {
+						kind := Classify(http.StatusUnauthorized, string(probeBody))
+						if kind == ErrNone {
+							kind = ErrClient
+						}
+						log.Printf("WARN: [upstream] chat_stream acct=%s: large body reset (wire=%.1fMiB raw=%.1fMiB) confirmed as HTTP 401 (%s) via billing probe",
+							logfmt.Label(a.UID, a.Nickname), float64(len(prepared))/(1<<20), float64(rawBytes)/(1<<20), kind)
+						ue := &Error{
+							Kind:   kind,
+							Status: http.StatusUnauthorized,
+							Msg:    truncate(string(probeBody), 200),
+						}
+						if d, ok := ParseRetryAfter(probeHdr); ok {
+							ue.RetryAfter = d
+						}
+						return chatOnceResult{status: http.StatusUnauthorized, body: probeBody, err: ue}
+					}
+				}
+				lre := &LargePayloadResetError{
+					WireBytes: len(prepared),
+					RawBytes:  rawBytes,
+					Gzipped:   pm.gzipped,
+					Probed:    didProbe,
+					Err:       err,
+				}
+				log.Printf("WARN: [upstream] chat_stream acct=%s: %s（>2 MiB 请求被边缘鉴权拒收时常直接重置连接而非返回 401）",
+					logfmt.Label(a.UID, a.Nickname), lre.Error())
+				return chatOnceResult{err: lre}
 			}
 			log.Printf("ERR: [upstream] chat_stream acct=%s: transport error: %v", logfmt.Label(a.UID, a.Nickname), err)
 			return chatOnceResult{err: err}

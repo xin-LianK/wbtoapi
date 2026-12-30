@@ -10,3 +10,6 @@ package upstream
 // ECONNABORTED / ECONNREFUSED / ETIMEDOUT 就是套接字层真实返回的 errno，
 // failoverIsInfraError 已直接比对。
 func platformInfraErrnos() []error { return nil }
+
+// platformResetErrnos 非 Windows 平台直接用 syscall.ECONNRESET / ECONNABORTED，无需额外表。
+func platformResetErrnos() []error { return nil }
