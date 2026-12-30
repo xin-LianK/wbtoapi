@@ -181,6 +181,10 @@ type Handler struct {
 	// wafIP WAF IP 级拦截状态机（fail-fast，wafip.go）：短窗多号 WAF 403 →
 	// 激活期轮转遇 WAF 403 直接终止（不放大请求量）。进程内状态、重启清零。
 	wafIP wafIPGate
+	// sessionDead 短窗连续多号 12153 止损熔断门（session_dead_gate.go）：按「域 + 出口」
+	// 独立计数，60s 内同出口连掉 2 个不同号即暂停该出口派发 2 分钟，防止坏令牌或实时风控
+	// 随换号轮转与客户端重试把整池健康号逐个送死。进程内状态、重启清零。
+	sessionDead sessionDeadGate
 	// turns 客户端没给会话 id 时的对话轮 ID 分配（session/turns.go）。进程内状态、重启清零。
 	turns *session.TurnIDs
 	// harness 对话轮内的 CLI 步骤跟踪（session/harness.go）：给 extra_vars.harnessMetadata
@@ -880,8 +884,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		})
 		crossRouted = true
 		if realm == "" && mode == livecfg.CrossRealmCNFirst {
-			realm, cnFirst = h.cnFirstRealm(tried, bareModel), true
+			cnFirst = true
 		}
+	}
+	var sessionDeadBlocked bool
+	var sessionDeadUntil time.Time
+	if pinned == "" {
+		sessionDeadBlocked, sessionDeadUntil = h.excludeSessionDeadExits(tried, realm)
+	}
+	if cnFirst {
+		realm = h.cnFirstRealm(tried, bareModel)
 	}
 	modelRate := ""
 	if h.cfg.Upstream != nil {
@@ -936,6 +948,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	var lastErr error
 	// wafExit 最近一次回 WAF 403 的号所在的出口：末端文案看这个出口是不是整个被拦了。
 	wafExit := ""
+	// sessionDeadKeyHit / sessionDeadHit 本请求最近一次在对话热路径撞上 12153 并触发/命中
+	// 止损熔断门的 (realm, exit)，末端文案据此透出 session_dead_circuit_open 与 Retry-After。
+	var sessionDeadKeyHit sessionDeadKey
+	sessionDeadHit := false
 	// modelBlock 记录本次是否因「模型级冷却」而选不到号（下方 acct==nil 分支填充）。
 	// 默认零值 Blocked=false = 按既有的"没有可用账号"口径报错。
 	var modelBlock pool.ModelBlockStatus
@@ -1353,19 +1369,34 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+					wasDisabled := h.isAccountDisabled(acct.UID)
+					disabledNow := h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+					if disabledNow {
 						h.cfg.Notify.Send(notify.LevelError, "账号已禁用",
 							"账号 "+logfmt.Label(acct.UID, acct.Nickname)+" 刷新 token 时 session dead，已移出账号池，需要重新登录")
 						h.notifySessionDead(acct)
+					}
+					fail(acct.UID)
+					if disabledNow {
+						if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, bareModel, realm, cnFirst, pinned != ""); active {
+							sessionDeadKeyHit, sessionDeadHit = key, true
+							sessionDeadBlocked, sessionDeadUntil = true, until
+							if stop {
+								break
+							}
+						}
 					}
 				} else if errors.As(err, &ue) && banKind(ue.Kind, ue.Msg) {
 					// refresh 也被上游判为封禁（disabled/banned 字段 / 11140）：与 chat
 					// 同族处置——硬禁用该号，随后由 stopRotationOnBan 决定终止轮转。
 					h.applyErrorPolicyFor(acct, acct.UID, ue.Kind, ue.Msg, bareModel, ue)
-				} else if !upstream.IsRouteError(err) {
-					h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号（同下方传输层分支）
+					fail(acct.UID)
+				} else {
+					if !upstream.IsRouteError(err) {
+						h.cfg.Pool.NoteError(acct.UID) // 号的代理连不上不罚号（同下方传输层分支）
+					}
+					fail(acct.UID)
 				}
-				fail(acct.UID)
 				// 封号 fail-fast（refresh 路径）：该 token 链已被上游封死，换号重试
 				// 只会把同一份请求继续喂给余下号（连坐），见 Config.StopOnBan。
 				if ue != nil && h.stopRotationOnBan(acct, ue.Kind, ue.Msg) {
@@ -1442,11 +1473,22 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attempt.started, 0)
 					st.status = rue.Status
 					lastErr = rerr
-					if h.cfg.Pool.DisableAuth(acct, "refresh session dead") {
+					wasDisabled := h.isAccountDisabled(acct.UID)
+					disabledNow := h.cfg.Pool.DisableAuth(acct, "refresh session dead")
+					if disabledNow {
 						log.Printf("WARN: [server] chat refresh after 401 acct=%s: 刷新返回 12153，已禁用账号并换号", logfmt.Label(acct.UID, acct.Nickname))
 						h.notifySessionDead(acct)
 					}
 					fail(acct.UID)
+					if disabledNow {
+						if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, bareModel, realm, cnFirst, pinned != ""); active {
+							sessionDeadKeyHit, sessionDeadHit = key, true
+							sessionDeadBlocked, sessionDeadUntil = true, until
+							if stop {
+								break
+							}
+						}
+					}
 					if !rotateBackoff(i, r.Context()) {
 						break
 					}
@@ -1669,9 +1711,20 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 			// lastErr 携带完整 body（uerr.Msg 在 upstream 侧截断 200 字符，透传语义
 			// 要求原文全量）+ Kind/RetryAfter（末端映射与冷却时长共用）。
+			wasDisabled := kind == upstream.ErrSessionDead && h.isAccountDisabled(acct.UID)
+			activeAuth := kind == upstream.ErrSessionDead && h.cfg.Pool.AuthByUID(acct.UID) == acct
 			lastErr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody), RetryAfter: uerr.RetryAfter}
 			h.applyErrorPolicyFor(acct, acct.UID, kind, string(respBody), bareModel, uerr)
 			fail(acct.UID)
+			if kind == upstream.ErrSessionDead && activeAuth {
+				if key, active, until, stop := h.noteSessionDeadBurst(acct, wasDisabled, tried, bareModel, realm, cnFirst, pinned != ""); active {
+					sessionDeadKeyHit, sessionDeadHit = key, true
+					sessionDeadBlocked, sessionDeadUntil = true, until
+					if stop {
+						break
+					}
+				}
+			}
 			// 封号 fail-fast（优先于一切换号/退避）：账号被上游禁用/封禁时立即终止
 			// 轮转——同一份请求换号重试只会把余下健康号逐个触发同一套风控判定
 			// （"全军覆没"）。applyErrorPolicy 已把该号硬禁用并落盘，此处只决定
@@ -1784,6 +1837,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 真成功：这一跳读完且上游没有报错，才记成功并让粘性跟上。
 				st.outcome = reqlog.OutcomeSuccess
 				h.cfg.Pool.NoteSuccess(acct.UID)
+				h.clearSessionDeadBurst(acct)
 				// 同轮步骤推进（CLI harnessMetadata）：下一次同轮的模型调用 stepIndex+1、
 				// previous 指向本次消息 id。
 				h.harness.Commit(acctMeta.harnessKey, chatMeta.MessageID)
@@ -1912,6 +1966,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		st.toks = completionTokens(resp)
 		// 非流式同理：聚合成功（无 error 帧、非空流）才算这一跳成功，事后才记成功/绑粘性。
 		h.cfg.Pool.NoteSuccess(acct.UID)
+		h.clearSessionDeadBurst(acct)
 		h.harness.Commit(acctMeta.harnessKey, chatMeta.MessageID)
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
 		if sessKey != "" && h.cfg.Session != nil {
@@ -1951,6 +2006,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if slot.timedOut && lastErr == nil {
 		// 号都在、只是都忙（在途满或每分钟请求数到上限）：说清楚是忙，不是号坏了（见 waitSlot）。
 		msg, hint = h.busyError(&slot)
+	} else if sessionDeadBlocked && lastErr == nil {
+		// 12153 止损熔断门在选号前已拦住全部可接出口：零上游调用快速返回 503 + Retry-After。
+		code = sessionDeadCircuitCode
+		var retrySec int
+		msg, hint, retrySec = sessionDeadCircuitError(sessionDeadUntil)
+		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+		st.errMsg = fmt.Sprintf("%s: paused until %s", sessionDeadCircuitCode, sessionDeadUntil.Format("15:04:05"))
 	} else if keyGroups != nil && lastErr == nil {
 		// 客户端密钥绑了分组：说清楚是这个密钥能用的号里没有能接的，别让人以为整个池子都挂了。
 		msg = "no account in this API key's groups can take this request right now"
@@ -1997,6 +2059,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 有上游原文时原文优先（下方统一）。
 				code = "waf_ip_blocked"
 				msg = "waf ip-level block: upstream firewall is blocking the gateway IP, rotation stopped; retry after the block window expires"
+			}
+		case upstream.ErrSessionDead:
+			if sessionDeadHit {
+				if active, until := h.sessionDead.active(sessionDeadKeyHit); active {
+					code = sessionDeadCircuitCode
+					var retrySec int
+					msg, hint, retrySec = sessionDeadCircuitError(until)
+					w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+				}
 			}
 		case upstream.ErrUpstreamBusy:
 			// 6021 queue.full 渠道级容量满载（防御路径：正常已在轮转循环内
