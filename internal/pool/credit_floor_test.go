@@ -465,6 +465,7 @@ func TestNoteModelCostLowHookThrottled(t *testing.T) {
 	p.NoteModelCost("u1", "m", 1.5, 100)
 	if got, _ := p.Status("u1"); got.Credits != 5 || got.CreditsEstimated >= 5 {
 		// 零头 0.5：credits=5, 估算 4.5 < floor=5 → 应触发
+		t.Fatalf("零头累计异常：credits=%v estimated=%v", got.Credits, got.CreditsEstimated)
 	}
 	if calls != 1 {
 		t.Fatalf("hook calls = %d, want 1", calls)

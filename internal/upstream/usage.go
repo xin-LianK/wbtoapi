@@ -198,7 +198,7 @@ func UsageReasoningTokens(usage map[string]any) (float64, bool) {
 		{"output_tokens_details", "reasoning_tokens"},
 		{"", "reasoning_tokens"},
 	} {
-		var m map[string]any = usage
+		var m = usage
 		if path.section != "" {
 			details, ok := usage[path.section].(map[string]any)
 			if !ok {
