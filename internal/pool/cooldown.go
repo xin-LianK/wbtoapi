@@ -20,6 +20,7 @@ func (p *Pool) SetCredits(uid string, credits, total int64) {
 	if e, ok := p.byUID[uid]; ok {
 		e.credits = credits
 		e.creditsTotal = total
+		e.creditsFrac = 0
 		p.dirty.Store(true)
 	}
 }
@@ -124,6 +125,7 @@ func (p *Pool) SetCreditsSnapshot(uid string, s CreditsSnapshot) {
 	e.creditsEarliestExpiry = earliestAt
 	e.creditsEarliestRemaining = earliestRemaining
 	e.expiryBuckets = buckets
+	e.creditsFrac = 0
 	p.dirty.Store(true)
 }
 
@@ -221,18 +223,30 @@ func (p *Pool) Cooldown(uid string, kind CoolKind, d time.Duration, reason strin
 //
 // 与旧实现的差异：有上游重置时间时绝对不做指数堆加；无重置时间时，「冷却中兜底
 // 探测再 429」不再 softStreak++ 翻倍——这正是用户「全池被推到 2h 封顶」的元凶。
+// maxModelResetWait 模型级限流采用上游 resetAt 时的异常远期保护上限（7 天）：
+// 小时/日/周级限额完整保留不被 soft_rate_max 截断，仅防上游时钟错误或解析异常返回极远日期永久锁模型。
+const maxModelResetWait = 7 * 24 * time.Hour
+
 func (p *Pool) CooldownSoftForModel(uid string, base time.Duration, resetAt time.Time, model, reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
 		now := time.Now()
 		if !resetAt.IsZero() {
-			// 有上游重置时间：冷却截止 = min(resetAt, now+softRateMax)，不做指数放大。
+			// 有上游重置时间：模型级限流直接采信上游重置墙钟，不按 soft_rate_max 截断
+			// （截断会在真正重置前提前放行 → 再撞 6004 → 再截，白白多打上游）；
+			// 仅对超过 7 天的极端异常时间兜底封顶，防永久锁死。
+			until := resetAt
+			if !until.After(now) {
+				until = now.Add(time.Millisecond) // 已过期（时钟偏移/文案过期）→ 立即恢复
+			} else if maxUntil := now.Add(maxModelResetWait); until.After(maxUntil) {
+				until = maxUntil
+			}
 			if e.modelCooldowns == nil {
 				e.modelCooldowns = map[string]modelCooldown{}
 			}
 			e.modelCooldowns[model] = modelCooldown{
-				Until:   p.cappedSoftUntilLocked(now, resetAt),
+				Until:   until,
 				ResetAt: resetAt,
 				Reason:  reason,
 			}

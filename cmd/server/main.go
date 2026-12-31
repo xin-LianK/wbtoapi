@@ -310,6 +310,8 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		// 就被拒）。串行加一点间隔即可，池子大时整轮会相应变长（每号 1.5s）。
 		AccountGap: 1500 * time.Millisecond,
 	})
+	// 本地积分估算跌破账号积分保底时，让调度器立刻向云端查一次真实余额。
+	p.SetCreditLowHook(sch.RefreshBalanceAsync)
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
 		log.Printf("签到已禁用（schedule.checkin_enabled=false）")

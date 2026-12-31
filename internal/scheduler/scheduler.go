@@ -124,6 +124,8 @@ type Scheduler struct {
 	sessionCtx               context.Context
 	statusProbeMu            sync.Mutex
 	statusProbeAt            map[string]time.Time
+	lowRefreshMu             sync.Mutex
+	lowRefreshInFlight       map[string]bool
 
 	// 测活（liveness.go）：livenessFn 由 main 在 server 建好后接上；livenessInterval 定时测活间隔
 	// （纳秒，0=暂停），rearmLiveness 是它的重算通知；livenessRunning 保证全部测活和定时测活同时只跑一批。
@@ -912,6 +914,62 @@ func poolExpiryBuckets(in []upstream.ExpiryBucket) []pool.ExpiryBucket {
 // 解冻语义与签到一致（ReenableIfCredits：余额 > 0 的冷却账号自动解冻），
 // 但不做签到；token 平时不主动刷新，仅在上游返回非 12153 的 401 时由 upstream 按需刷新重试一次。
 // 供两类入口复用：后台周期任务（StartBalanceRefresh）与面板手动全量刷新。
+// RefreshBalanceAsync 后台刷新单个账号的余额（本地积分估算跌破保底时由 Pool 的
+// credit-low 回调触发）：与周期余额刷新同一套 fetchUserSnapshot + SetCreditsSnapshot 口径；
+// 跳过已禁用或被代理拦截的账号，同账号在途去重避免叠发；遇 12153 与周期余额刷新同口径计次。
+func (s *Scheduler) RefreshBalanceAsync(uid string) {
+	if uid == "" || s.cfg.Pool == nil || s.cfg.Upstream == nil {
+		return
+	}
+	st, ok := s.cfg.Pool.Status(uid)
+	if !ok || st.Disabled || st.ProxyBlocked != "" {
+		return
+	}
+	a := s.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		return
+	}
+	s.lowRefreshMu.Lock()
+	if s.lowRefreshInFlight == nil {
+		s.lowRefreshInFlight = make(map[string]bool)
+	}
+	if s.lowRefreshInFlight[uid] {
+		s.lowRefreshMu.Unlock()
+		return
+	}
+	s.lowRefreshInFlight[uid] = true
+	s.lowRefreshMu.Unlock()
+	expiringSoon := s.ExpiringSoonWindow()
+	go func() {
+		defer func() {
+			s.lowRefreshMu.Lock()
+			delete(s.lowRefreshInFlight, uid)
+			s.lowRefreshMu.Unlock()
+		}()
+		remain, total, expiring, earliestAt, earliestRemaining, buckets, err := fetchUserSnapshot(s, a, expiringSoon)
+		if err != nil {
+			log.Printf("balance low-refresh %s: %v", logfmt.Label(uid, a.Nickname), err)
+			if upstream.IsSessionDead(err) && !st.Disabled {
+				if s.cfg.Pool.NoteSessionDeadAuth(a) {
+					log.Printf("balance low-refresh %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(uid, a.Nickname), pool.SessionDeadThreshold())
+					s.probeSessionStatus(context.Background(), a, false)
+				}
+			}
+			return
+		}
+		s.cfg.Pool.ClearSessionDead(uid)
+		s.cfg.Pool.ReenableIfCredits(uid, remain, total)
+		s.cfg.Pool.SetCreditsSnapshot(uid, pool.CreditsSnapshot{
+			Remain:            remain,
+			Total:             total,
+			Expiring:          expiring,
+			EarliestAt:        earliestAt,
+			EarliestRemaining: earliestRemaining,
+			ExpiryBuckets:     poolExpiryBuckets(buckets),
+		})
+	}()
+}
+
 func (s *Scheduler) RunBalanceRefreshNow() {
 	// 没装配账号池时无事可做：单测会只构造 Scheduler 验证排程逻辑，
 	// 生产路径上池一定非空（main 里先建池再建调度器）。

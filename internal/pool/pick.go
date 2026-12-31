@@ -325,7 +325,7 @@ func (p *Pool) floorBlockedForRealmModel(e *entry, model, realm string, now time
 	if realm == "" {
 		realm = e.a.Realm()
 	}
-	if p.creditFloor <= 0 || model == "" || e.credits >= p.creditFloor {
+	if p.creditFloor <= 0 || model == "" || e.creditsLeft() >= float64(p.creditFloor) {
 		return false
 	}
 	// 1) 本地实测台账：最权威（真实扣费证据）。

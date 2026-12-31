@@ -432,3 +432,45 @@ func TestCreditFloorCrossRealmUsesAccountRealmRate(t *testing.T) {
 		})
 	}
 }
+
+// TestNoteModelCostAccumulatesFraction 小数扣费逐笔累计成零头，满 1 再从 credits 扣。
+func TestNoteModelCostAccumulatesFraction(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 10, 10)
+	for i := 0; i < 5; i++ {
+		p.NoteModelCost("u1", "m", 0.3, 100)
+	}
+	st, _ := p.Status("u1")
+	if st.Credits != 9 {
+		t.Fatalf("credits = %d, want 9 (5×0.3=1.5 结转 1，零头 0.5)", st.Credits)
+	}
+	if st.CreditsEstimated < 8.49 || st.CreditsEstimated > 8.51 {
+		t.Fatalf("CreditsEstimated = %v, want ~8.5", st.CreditsEstimated)
+	}
+}
+
+// TestNoteModelCostLowHookThrottled 跌破积分保底触发回调且 30 秒内节流。
+func TestNoteModelCostLowHookThrottled(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCreditFloor(5)
+	p.SetCredits("u1", 6, 6)
+	var calls int
+	p.SetCreditLowHook(func(uid string) {
+		if uid == "u1" {
+			calls++
+		}
+	})
+	p.NoteModelCost("u1", "m", 1.5, 100)
+	if got, _ := p.Status("u1"); got.Credits != 5 || got.CreditsEstimated >= 5 {
+		// 零头 0.5：credits=5, 估算 4.5 < floor=5 → 应触发
+	}
+	if calls != 1 {
+		t.Fatalf("hook calls = %d, want 1", calls)
+	}
+	p.NoteModelCost("u1", "m", 0.2, 100)
+	if calls != 1 {
+		t.Fatalf("节流内不应再次触发，calls = %d", calls)
+	}
+}
